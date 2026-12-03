@@ -12,8 +12,10 @@
   },
   "dependencies": {
     "@den/shared": "*",
+    "@sapphi-red/web-noise-suppressor": "^0.4.2",
     "@simplewebauthn/browser": "^13.3.0",
     "@tanstack/react-query": "^5.64.1",
+    "livekit-client": "^2.26.2",
     "lucide-react": "^1.25.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Copy, Hand, Images, Layers, Reply as ReplyIcon, Search, Trash2, X } from 'lucide-react';
+import { Copy, Hand, Images, Layers, Phone, Reply as ReplyIcon, Search, Trash2, Video, X } from 'lucide-react';
 import {
   ReactionLimits,
   type ChatSummary,
@@ -60,6 +60,8 @@ import { MessageFocusMenu } from './MessageFocusMenu';
 import { MessageSearchOverlay, MessageSearchPanel } from './MessageSearchPanel';
 import { ScreenHeader } from './ScreenHeader';
 import { StageOverlay, StagePanel } from './Stage';
+import { CallCard } from './call/CallCard';
+import { useCall } from '../lib/call/CallProvider';
 
 /** docs/MEDIA_ATTACHMENTS.md §5.1 — an in-flight album send. `index`/`total`
  *  are 1-based positions within the album (1-of-1 for the unchanged voice
@@ -357,6 +359,11 @@ export function ChatView({
   // shrink; see that effect below.
   const contentRef = useRef<HTMLDivElement>(null);
   const name = chatDisplayName(chat, me.id);
+  // docs/CALLS.md — header call buttons; an open call in this chat turns them
+  // into a single Join (or Return, if this device is already in it).
+  const calls = useCall();
+  const openCall = calls.activeCalls.find((c) => c.chatId === chat.id) ?? null;
+  const inThisCall = calls.session?.chatId === chat.id;
 
   // Post-MVP: the message the composer is currently replying to (the reply
   // bar above `<Composer>` renders from this), null when not replying.
@@ -1670,6 +1677,39 @@ export function ChatView({
           onBack={onBack}
           trailing={
             <>
+              {calls.enabled &&
+                (inThisCall || openCall ? (
+                  <button
+                    onClick={() => (inThisCall ? calls.expand() : calls.join(chat.id, false))}
+                    aria-label={inThisCall ? 'Return to call' : 'Join call'}
+                    className="flex items-center gap-1 rounded-pill bg-emerald-600 px-2.5 py-1 text-sm font-medium text-white"
+                    style={{ touchAction: 'manipulation' }}
+                  >
+                    <Phone size={14} />
+                    {inThisCall ? 'Return' : 'Join'}
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      onClick={() => calls.join(chat.id, false)}
+                      aria-label="Voice call"
+                      title="Voice call"
+                      className="flex items-center text-indigo-600 dark:text-indigo-400"
+                      style={{ touchAction: 'manipulation' }}
+                    >
+                      <Phone size={17} />
+                    </button>
+                    <button
+                      onClick={() => calls.join(chat.id, true)}
+                      aria-label="Video call"
+                      title="Video call"
+                      className="flex items-center text-indigo-600 dark:text-indigo-400"
+                      style={{ touchAction: 'manipulation' }}
+                    >
+                      <Video size={18} />
+                    </button>
+                  </>
+                ))}
               <button
                 onClick={() => setSearchState((s) => ({ ...s, panelOpen: true }))}
                 aria-label="Search messages"
@@ -1685,7 +1725,8 @@ export function ChatView({
                 style={{ touchAction: 'manipulation' }}
               >
                 <Images size={16} />
-                Gallery
+                {/* Icon-only on phones: the call buttons need the room. */}
+                <span className="hidden sm:inline">Gallery</span>
               </button>
               <button
                 onClick={() => setStageOpen(true)}
@@ -1694,7 +1735,7 @@ export function ChatView({
                 style={{ touchAction: 'manipulation' }}
               >
                 <Layers size={16} />
-                Stage
+                <span className="hidden sm:inline">Stage</span>
               </button>
             </>
           }
@@ -1770,6 +1811,19 @@ export function ChatView({
           {timeline.map((item) =>
             item.kind === 'divider' ? (
               <TimelineDivider key={item.id} label={item.label} />
+            ) : item.run.system ? (
+              // docs/CALLS.md §2 — a call is a centred system card, never a
+              // sender bubble (no reply/react/select gestures on it).
+              <CallCard
+                key={item.run.key}
+                message={item.run.blocks[0]!.kind === 'single' ? item.run.blocks[0]!.message : item.run.blocks[0]!.messages[0]!}
+                chat={chat}
+                me={me}
+                registerRef={(id, el) => {
+                  if (el) messageRefs.current.set(id, el);
+                  else messageRefs.current.delete(id);
+                }}
+              />
             ) : (
               <RunGroup
                 key={item.run.key}

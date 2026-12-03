@@ -35,6 +35,9 @@ interface PushPayload {
   senderName?: string;
   preview?: string;
   url?: string;
+  /** docs/CALLS.md §3 — a call push. `ringing` renders as a ring (stays up,
+   *  vibrates); `missed` arrives on the same tag and replaces it. */
+  call?: { id: string; state: 'ringing' | 'missed' };
 }
 
 /** `renotify` and `timestamp` are real, long-shipped Notification options that
@@ -86,6 +89,27 @@ self.addEventListener('push', (event) => {
     data = { preview: event.data?.text() };
   }
   const { title, body } = titleFor(data);
+
+  // Calls get their own tag per chat: a ring must not be collapsed into (or
+  // collapse) the chat's message notification, and the missed-call push
+  // replaces the ring by landing on the same tag.
+  if (data.call && data.chatId) {
+    const ringing = data.call.state === 'ringing';
+    const callOptions: ShowNotificationOptions & { vibrate?: number[] } = {
+      body,
+      icon: '/icons/icon-192.png',
+      badge: '/icons/icon-192.png',
+      tag: `call-${data.chatId}`,
+      renotify: true,
+      // Android keeps a ring on screen until acted on; iOS ignores this.
+      requireInteraction: ringing,
+      vibrate: ringing ? [500, 250, 500, 250, 500] : undefined,
+      timestamp: Date.now(),
+      data: { url: data.url ?? '/', chatId: data.chatId },
+    };
+    event.waitUntil(self.registration.showNotification(title, callOptions).then(refreshBadge));
+    return;
+  }
 
   const options: ShowNotificationOptions = {
     body,

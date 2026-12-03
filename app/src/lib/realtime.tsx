@@ -5,6 +5,9 @@ import {
   WsType,
   makeEnvelope,
   type WsEnvelope,
+  type ActiveCallsResponse,
+  type CallStateUpdatedPayload,
+  callSummaryText,
   type ChatReceipt,
   type Message,
   type EmbedReadyPayload,
@@ -35,6 +38,7 @@ import {
   type MessagesCache,
 } from './messageSync';
 import { connectSocket, reviveSocket } from './socket';
+import { ACTIVE_CALLS_KEY, emitCallUpdate, upsertActiveCall } from './calls';
 import { setChatBadge } from './push';
 import { useChats } from '../hooks/useChats';
 
@@ -503,7 +507,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     // friends (friend.*), gallery + per-media tags (tag.*, media.ready),
     // search results (edits/deletes change what a result shows). Messages are
     // handled per-chat above and below.
-    for (const key of ['chats', 'receipts', 'friends', 'gallery', 'mediaTags', 'messageSearch']) {
+    for (const key of ['chats', 'receipts', 'friends', 'gallery', 'mediaTags', 'messageSearch', 'calls']) {
       void qc.invalidateQueries({ queryKey: [key] });
     }
     // Chats that aren't on screen only get marked stale — they refetch when
@@ -668,6 +672,23 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
         case WsType.ChatCreated:
           void qc.invalidateQueries({ queryKey: ['chats'] });
           break;
+        case WsType.CallStateUpdated: {
+          // docs/CALLS.md §3 — a full snapshot: replace, never merge. Patches
+          // the open-calls list (ring / join banner / in-call participants)
+          // and the call's timeline card on whichever page holds it.
+          const { call } = frame.payload as CallStateUpdatedPayload;
+          qc.setQueryData<ActiveCallsResponse>(ACTIVE_CALLS_KEY, (old) => ({ calls: upsertActiveCall(old?.calls, call) }));
+          qc.setQueryData<MessagesCache>(['messages', call.chatId], (old) =>
+            withAllPages(old, (messages) =>
+              messages.map((m) => (m.id === call.messageId ? { ...m, call, body: callSummaryText(call) } : m)),
+            ),
+          );
+          // An ended call rewrites its message body ("Missed call", duration),
+          // which is the chat-list preview when it's the newest message.
+          if (call.status === 'ended') void qc.invalidateQueries({ queryKey: ['chats'] });
+          emitCallUpdate(call);
+          break;
+        }
         case WsType.MessageDeleted: {
           const { chatId, messageIds } = frame.payload as MessageDeletedPayload;
           const ids = new Set(messageIds);
