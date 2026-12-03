@@ -17,3 +17,6 @@
 # Same reasoning: these are consumed by Linux tooling (docker build, caddy).
 Dockerfile* text eol=lf
 *.Dockerfile text eol=lf
+
+# The Gradle wrapper script is a shell script without the .sh suffix.
+android/gradlew text eol=lf
