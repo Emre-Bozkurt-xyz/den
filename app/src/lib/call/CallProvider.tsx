@@ -14,7 +14,14 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ActiveCallsResponse, CallInfo, MeResponse } from '@den/shared';
 import { ACTIVE_CALLS_KEY, fetchActiveCalls, upsertActiveCall } from '../calls';
 
-const loadEngine = () => import('./engine');
+// A failed chunk load (offline, or a deploy swapped the hashed file) must
+// surface, not vanish into an unhandled rejection.
+const loadEngine = () =>
+  import('./engine').catch((err: unknown) => {
+    console.error('call engine failed to load', err);
+    window.alert('Calls could not load. Check your connection and try again.');
+    throw err;
+  });
 const CallLayer = lazy(() => import('../../components/call/CallLayer'));
 
 /** What screens outside the call layer need to know about the live session. */
@@ -66,10 +73,10 @@ export function CallProvider({ me, children }: { me: MeResponse; children: React
     if (!enabled) return;
     const w = window as Window & { requestIdleCallback?: (cb: () => void) => number; cancelIdleCallback?: (id: number) => void };
     if (w.requestIdleCallback) {
-      const id = w.requestIdleCallback(() => void loadEngine());
+      const id = w.requestIdleCallback(() => void import('./engine').catch(() => undefined));
       return () => w.cancelIdleCallback?.(id);
     }
-    const t = window.setTimeout(() => void loadEngine(), 2500);
+    const t = window.setTimeout(() => void import('./engine').catch(() => undefined), 2500);
     return () => window.clearTimeout(t);
   }, [enabled]);
 
@@ -79,13 +86,13 @@ export function CallProvider({ me, children }: { me: MeResponse; children: React
       activeCalls: data?.calls ?? [],
       session,
       join: (chatId, video) => {
-        void loadEngine().then((m) => m.callController.join(chatId, video));
+        loadEngine().then((m) => m.callController.join(chatId, video), () => undefined);
       },
       decline: (call) => {
-        void loadEngine().then((m) => m.callController.decline(call));
+        loadEngine().then((m) => m.callController.decline(call), () => undefined);
       },
       expand: () => {
-        void loadEngine().then((m) => m.callController.setMinimized(false));
+        loadEngine().then((m) => m.callController.setMinimized(false), () => undefined);
       },
       setSession,
       putCall: (call) =>

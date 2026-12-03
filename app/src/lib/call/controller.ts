@@ -208,7 +208,10 @@ class CallController {
   applyServerCall(call: CallInfo): void {
     if (call.id !== this.snap.call?.id) return;
     if (call.status === 'ended') {
-      void this.endLocally(null);
+      // Ended while still unanswered with us in it: we're the caller (anyone
+      // else joining would have answered it). Say why instead of just closing.
+      const why = call.answeredAt ? null : call.endReason === 'declined' ? 'Call declined.' : 'No answer.';
+      void this.endLocally(why);
       return;
     }
     this.set({ call });

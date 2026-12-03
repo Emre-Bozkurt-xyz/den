@@ -12,7 +12,7 @@ import {
   type JoinCallResponse,
   type StartCallRequest,
 } from '@den/shared';
-import { requireAuth } from '../auth/session.js';
+import { requireAuth, sessionRateKey } from '../auth/session.js';
 import { assertMember } from '../chat/membership.js';
 import { callsEnabled } from '../env.js';
 import { unauthorized, unavailable, validation } from '../errors.js';
@@ -43,7 +43,14 @@ export async function callRoutes(app: FastifyInstance): Promise<void> {
 
   app.post<{ Params: { id: string }; Body: StartCallRequest }>(
     '/chats/:id/call',
-    { preHandler: requireAuth },
+    {
+      preHandler: requireAuth,
+      // A start rings every other member's phone, so it gets its own budget,
+      // per SESSION (never per IP — the circle shares one address behind the
+      // proxy chain). Generous for real use: rejoining after a drop, switching
+      // devices. Stops a member (or a stolen session) ringing everyone on loop.
+      config: { rateLimit: { max: 12, timeWindow: '1 minute', keyGenerator: (r) => sessionRateKey(r) ?? 'no-session' } },
+    },
     async (req) => {
       requireCalls();
       const chatId = parseId(req.params.id);
