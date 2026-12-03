@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Den's PWA background (app/vite.config.ts), so launch and the bars match the app. -->
+    <color name="den_bg">#0b0b0f</color>
+    <style name="Theme.Den" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/den_bg</item>
+        <item name="android:statusBarColor">@color/den_bg</item>
+        <item name="android:navigationBarColor">@color/den_bg</item>
+    </style>
+</resources>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Den</string>
+    <string name="channel_calls">Ongoing calls</string>
+    <string name="call_ongoing_voice">Voice call in progress</string>
+    <string name="call_ongoing_video">Video call in progress</string>
+</resources>
