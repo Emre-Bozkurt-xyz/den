@@ -48,7 +48,7 @@ import { createSession, destroySession, requireAuth } from '../auth/session.js';
 import { toPublicUser } from '../mappers.js';
 import { AppError } from '../errors.js';
 import { validation } from '../errors.js';
-import { env, gifsEnabled } from '../env.js';
+import { callsEnabled, env, gifsEnabled } from '../env.js';
 import { ErrorCode } from '@den/shared';
 
 const USERNAME_RE = new RegExp(AuthLimits.usernamePattern);
@@ -445,6 +445,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       ...toPublicUser(me),
       settings: mergeUserSettings(stored, undefined),
       gifsEnabled,
+      callsEnabled,
       // Display hint only — every admin route re-checks (auth/owner.ts).
       isOwner: owner,
     };
@@ -462,6 +463,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       ...toPublicUser({ ...me, displayName }),
       settings,
       gifsEnabled,
+      callsEnabled,
       isOwner: owner,
     };
     return res;

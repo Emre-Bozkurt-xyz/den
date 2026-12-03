@@ -22,7 +22,7 @@
 import webpush from 'web-push';
 import { eq, inArray } from 'drizzle-orm';
 import type { Server as IOServer } from 'socket.io';
-import type { EmbedProvider, Message } from '@den/shared';
+import { CallLimits, type CallInfo, type EmbedProvider, type Message } from '@den/shared';
 import { db } from '../db/index.js';
 import { chatMembers, chats, pushSubscriptions, users } from '../db/schema.js';
 import { env } from '../env.js';
@@ -76,7 +76,7 @@ async function subscriptionsForUsers(userIds: bigint[]): Promise<SubRow[]> {
  *  a VAPID misconfiguration is indistinguishable from "the push worked and
  *  the phone ignored it", which is the hardest version of this bug to chase
  *  (docs/NOTIFICATIONS.md §2.4). */
-async function sendOne(sub: SubRow, payload: string, topic: string): Promise<void> {
+async function sendOne(sub: SubRow, payload: string, topic: string, ttlSeconds = PUSH_TTL_SECONDS): Promise<void> {
   // ⚠️ Re-checked at send time, not only at subscribe time: rows stored before
   // endpoint validation existed (push/endpoint.ts) must not become an SSRF
   // just because they are already in the table. Skipped and logged, NOT
@@ -89,7 +89,7 @@ async function sendOne(sub: SubRow, payload: string, topic: string): Promise<voi
   }
   try {
     await webpush.sendNotification({ endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } }, payload, {
-      TTL: PUSH_TTL_SECONDS,
+      TTL: ttlSeconds,
       urgency: 'high',
       // Push-service-side coalescing: an undelivered push for the same chat is
       // replaced rather than queued behind it, matching the client-side `tag`
@@ -271,4 +271,93 @@ async function notifyChatMembersUnsafe(io: IOServer, chatId: bigint, message: Me
       return payload ? sendOne(s, payload, topic) : Promise.resolve();
     }),
   );
+}
+
+// ─── calls (docs/CALLS.md §3) ───────────────────────────────────────────────
+
+/**
+ * Shared shape for both call pushes: recipient-relative chat name (same rule
+ * as messages), one topic per chat so the missed-call push REPLACES the ring
+ * still sitting on the lock screen, and `call` so sw.ts can render a ring
+ * (require-interaction, vibration) rather than a message.
+ */
+async function notifyCallPush(
+  call: CallInfo,
+  targets: bigint[],
+  preview: string,
+  state: 'ringing' | 'missed',
+  ttlSeconds: number,
+): Promise<void> {
+  if (!ensureVapid() || targets.length === 0) return;
+  const chatId = BigInt(call.chatId);
+  const [chatRows, memberUserRows, subs] = await Promise.all([
+    db.select({ isGroup: chats.isGroup, name: chats.name }).from(chats).where(eq(chats.id, chatId)).limit(1),
+    db
+      .select({ id: users.id, displayName: users.displayName })
+      .from(users)
+      .innerJoin(chatMembers, eq(chatMembers.userId, users.id))
+      .where(eq(chatMembers.chatId, chatId)),
+    subscriptionsForUsers(targets),
+  ]);
+  if (subs.length === 0) return;
+  const chat = chatRows[0] ?? { isGroup: false, name: null };
+  const memberNames = new Map(memberUserRows.map((u) => [u.id.toString(), u.displayName]));
+  const senderName = memberNames.get(call.startedBy) ?? 'Someone';
+  const topic = `call-${call.chatId}`;
+  await Promise.all(
+    subs.map((s) =>
+      sendOne(
+        s,
+        JSON.stringify({
+          chatId: call.chatId,
+          chatName: chatNameFor(chat, memberNames, s.userId),
+          senderName,
+          preview,
+          url: `/?chat=${call.chatId}`,
+          call: { id: call.id, state },
+        }),
+        topic,
+        ttlSeconds,
+      ),
+    ),
+  );
+}
+
+/** Ring every other member. TTL = the ring timeout: a ring delivered after
+ *  the call has already given up is worse than none. ⚠️ Deliberately NOT
+ *  filtered by presence — a member looking at the chat also gets the WS ring,
+ *  but a backgrounded phone whose socket still reports that chat must ring. */
+export async function notifyCallRing(call: CallInfo): Promise<void> {
+  try {
+    const members = await db
+      .select({ userId: chatMembers.userId })
+      .from(chatMembers)
+      .where(eq(chatMembers.chatId, BigInt(call.chatId)));
+    const targets = members.map((m) => m.userId).filter((id) => id.toString() !== call.startedBy);
+    const preview = call.video ? '📹 Incoming video call' : '📞 Incoming voice call';
+    await notifyCallPush(call, targets, preview, 'ringing', Math.ceil(CallLimits.ringTimeoutMs / 1000));
+  } catch (e) {
+    console.error('notifyCallRing failed:', e instanceof Error ? e.message : e);
+  }
+}
+
+/** Replace the ring for everyone `include` admits (never answered, never
+ *  declined). Skips members looking at the chat right now — their screen
+ *  already shows the call ending. */
+export async function notifyCallMissed(io: IOServer, call: CallInfo, include: (userId: string) => boolean): Promise<void> {
+  try {
+    const chatId = BigInt(call.chatId);
+    const members = await db.select({ userId: chatMembers.userId }).from(chatMembers).where(eq(chatMembers.chatId, chatId));
+    const socketsInRoom = await io.in(chatRoom(chatId)).fetchSockets();
+    const watching = new Set(
+      socketsInRoom.filter((s) => isWatching(s.data, call.chatId)).map((s) => String((s.data as { userId: bigint }).userId)),
+    );
+    const targets = members
+      .map((m) => m.userId)
+      .filter((id) => id.toString() !== call.startedBy && include(id.toString()) && !watching.has(id.toString()));
+    const preview = call.video ? '📹 Missed video call' : '📞 Missed call';
+    await notifyCallPush(call, targets, preview, 'missed', PUSH_TTL_SECONDS);
+  } catch (e) {
+    console.error('notifyCallMissed failed:', e instanceof Error ? e.message : e);
+  }
 }

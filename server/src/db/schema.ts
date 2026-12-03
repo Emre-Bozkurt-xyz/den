@@ -686,6 +686,70 @@ export const gifFavorites = pgTable(
   ],
 );
 
+// ─── calls (migration 020, docs/CALLS.md §2) ────────────────────────────────
+
+/**
+ * One row per call. Postgres is the truth for call STATE (invariant 3);
+ * LiveKit only carries the media. `in_call` flags on `call_members` are
+ * written from LiveKit webhooks and repaired by the reconcile loop
+ * (`server/src/calls/service.ts`) — never from a client's say-so.
+ *
+ * ⚠️ `calls_one_open_per_chat` is load-bearing: two members pressing "call" at
+ * the same moment must converge on ONE call, and the partial unique index is
+ * what makes the second insert fail so its caller joins the first instead.
+ *
+ * Not soft-deleted: a call is history, not user content anyone deletes — the
+ * user-facing artefact is its timeline message (`message_id`), which follows
+ * the ordinary message soft-delete rules.
+ */
+export const calls = pgTable(
+  'calls',
+  {
+    id: bigint('id', { mode: 'bigint' }).generatedAlwaysAsIdentity().primaryKey(),
+    chatId: bigint('chat_id', { mode: 'bigint' })
+      .notNull()
+      .references(() => chats.id),
+    startedBy: bigint('started_by', { mode: 'bigint' })
+      .notNull()
+      .references(() => users.id),
+    // The kind='system' timeline message. Written in the same transaction as
+    // the call row, so it is never null in practice; nullable only because the
+    // message is inserted second.
+    messageId: bigint('message_id', { mode: 'bigint' }).references(() => messages.id),
+    video: boolean('video').notNull().default(false),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
+    answeredAt: timestamp('answered_at', { withTimezone: true }),
+    endedAt: timestamp('ended_at', { withTimezone: true }),
+    endReason: text('end_reason'),
+  },
+  (t) => [
+    check('calls_end_reason_check', sql`${t.endReason} IS NULL OR ${t.endReason} IN ('completed','missed','declined')`),
+    uniqueIndex('calls_one_open_per_chat').on(t.chatId).where(sql`${t.endedAt} IS NULL`),
+    // Reconcile loop + /calls/active scan open calls only.
+    index('idx_calls_open').on(t.startedAt).where(sql`${t.endedAt} IS NULL`),
+    index('idx_calls_message').on(t.messageId),
+  ],
+);
+
+/** Per-member call state: one row per member who ever joined or declined. */
+export const callMembers = pgTable(
+  'call_members',
+  {
+    callId: bigint('call_id', { mode: 'bigint' })
+      .notNull()
+      .references(() => calls.id),
+    userId: bigint('user_id', { mode: 'bigint' })
+      .notNull()
+      .references(() => users.id),
+    /** Connected to the media room right now (LiveKit's view, via webhook/reconcile). */
+    inCall: boolean('in_call').notNull().default(false),
+    joinedAt: timestamp('joined_at', { withTimezone: true }),
+    leftAt: timestamp('left_at', { withTimezone: true }),
+    declinedAt: timestamp('declined_at', { withTimezone: true }),
+  },
+  (t) => [primaryKey({ columns: [t.callId, t.userId] })],
+);
+
 /** Raw SQL run before the tables in migration 001 (citext type must exist). */
 export const CITEXT_EXTENSION = sql`CREATE EXTENSION IF NOT EXISTS citext`;
 
