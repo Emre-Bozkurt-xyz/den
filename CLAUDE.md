@@ -23,6 +23,7 @@ The MVP-era design history (full rationale, stage-by-stage verification notes, ~
 /server     — Fastify + TS (REST + socket.io, Drizzle, media processing: sharp/ffmpeg)
 /shared     — types shared by both: WS envelope, API DTOs, tag normalization. Import from here, never duplicate.
 /deploy     — docker-compose.yml, Caddy config, Dockerfiles, backups
+/android    — Den for Android: Kotlin WebView shell (background calls). Own Gradle project, outside the npm workspaces (android/README.md)
 docs/PROJECT.md — living source of truth (file-level repo map in its §4)
 docs/archive/   — MVP-era design docs, read-only history
 ```

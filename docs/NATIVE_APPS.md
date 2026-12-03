@@ -1,6 +1,6 @@
 # Native apps — Android + Windows (roadmap #7)
 
-Status: **proposed 2026-12-03** — nothing built. The owner pulled roadmap #7 ("native wrappers if
+Status: **in progress (2026-12-03).** D1 and D3 decided (§9). The Android shell exists (`android/`), and spike S1 has passed its emulator half (§7); the real-device half is next. The owner pulled roadmap #7 ("native wrappers if
 PWA friction is real") ahead of E2EE v2 after the first real calls (PROJECT.md §14). The open
 decisions are in §9; two spikes (§7) come before any real build.
 
@@ -239,6 +239,17 @@ Until D5, iPhone users keep the PWA: calls work while the app is open and drop w
 
   Also record the phone's real Android version. Chrome's reduced UA reports every phone as
   "Android 10; K", so LiveKit's logs cannot tell us.
+  **Emulator half — ✅ passed 2026-12-03** (Android 16, WebView 133, a Pixel 7 AVD, against a local Den + LiveKit; Chromium on the other end):
+  - the app is rung and answers;
+  - `CallService` runs in the foreground with microphone|camera types, and the CallStyle notification is posted;
+  - HOME auto-enters PiP;
+  - the call survives 60s in the background (PiP), 60s of forced Doze (`dumpsys deviceidle force-idle`, unplugged) and 45s with the screen off, with A in the room and its video frames still arriving at B;
+  - Hang Up in the notification ends the call for both and stops the service;
+  - a voice call survives 45s in the background with no PiP, and the service stops when the other side hangs up.
+
+  The run also caught a web bug: logging in through the form primed `['me']` with the bare PublicUser, so `callsEnabled` was missing and the call layer never mounted until a reload. Now fixed in `AuthScreen`.
+
+  An emulator cannot prove Samsung's battery management or real radio handoffs. That is the device half.
 - **S2, Windows.** The Vault shell pointed at Den. Check:
   - mic/cam permissions;
   - a call surviving minimize and hide-to-tray for 15 minutes;
@@ -263,12 +274,12 @@ Until D5, iPhone users keep the PWA: calls work while the app is open and drop w
 
 ## 9. Decisions for the owner
 
-- **D1 — Order.** Recommended: Android first, since that is where the pain is. Windows second; it
+- ✅ **D1 — decided 2026-12-03: Android first.** Recommended: Android first, since that is where the pain is. Windows second; it
   is cheap enough to overlap.
-- **D2 — Android shell.** Recommended: plain Kotlin. The alternatives are Capacitor (mature
+- **D2 — Android shell.** Built as plain Kotlin, as recommended; the owner didn't object. Recommended: plain Kotlin. The alternatives are Capacitor (mature
   plugins, but injects its JS) and Tauri-mobile (one framework with Windows, but the least mature
   option on Android, and little actually shared).
-- **D3 — FCM.** Required to ring a closed Android app; it means a Firebase project + a
+- ✅ **D3 — decided 2026-12-03: FCM approved.** Required to ring a closed Android app; it means a Firebase project + a
   service-account secret. Recommended: payloads encrypted to the device, with the same exposure as
   today's Web Push. The alternative is content-free pings that the app fills in by fetching from
   Den.

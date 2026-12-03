@@ -142,6 +142,7 @@ Core flows:
                                pushsubscriptionchange re-subscribe, update()-on-foreground + auto-reload
 
 /deploy      — livekit/ (VPS runbook, prod config template, dev config), docker-compose.yml, Caddyfile, Dockerfiles, deploy.sh (the one deploy path), backup.sh,
+/android     — Den for Android: one WebView on the live site + CallService (foreground service), PiP and the `window.denNative` bridge (app/src/lib/native/bridge.ts). Own Gradle project; not in the workspaces, CI or deploy.sh. android/README.md, docs/NATIVE_APPS.md
                alert.sh (opt-in failure alert), systemd timer + alert unit, README (rollback, restore)
 /.github/workflows/deploy.yml — verify (GitHub-hosted) → deploy (self-hosted runner on the prod host)
 /docs        — this file, active feature plans (e.g. MESSAGE_SEARCH.md), archive/
@@ -491,6 +492,7 @@ Historical log (2026-07-17 → 2026-07-22, ~60 entries): **`docs/archive/BACKBON
 | 2026-12-03 | **Noise suppression: RNNoise (High, phone default) and GTCRN (Max, desktop default) via `@sapphi-red/web-noise-suppressor`, plus a voice gate; DeepFilterNet3 deferred** | The only packaged DeepFilterNet web build fetches an 8 MB model + wasm from a third-party CDN (invariant 10; it also 403s direct fetches) and is too heavy for phones. GTCRN (2024) is ~200 KB and handles clicks/typing well. All WASM is bundled by Vite and served by Den. A failed/silent worklet falls back to the browser's suppression with a visible notice — never a silent mic |
 | 2026-12-03 | **Call settings are per-device (`localStorage`), not `users.settings`** | Device ids only mean something on the device that reported them, and the right noise mode depends on that device's CPU. Nothing in them is data another member needs, so invariant 3 isn't bent |
 | 2026-12-03 | **Native apps (roadmap #7) pulled ahead of E2EE v2; Android first, Windows second; the apps load the live site rather than bundling it** | Owner, after the first real calls: "leaving the app loses connection as its not properly configured with the OS as a call". Only a native app with a foreground service can keep an Android call alive in the background. Loading the live origin (Vault desktop precedent) keeps one UI and keeps the session cookie first-party, so auth is untouched. Plan with the open decisions: `docs/NATIVE_APPS.md` |
+| 2026-12-03 | **Android first; Firebase (FCM) approved for ringing + notifications; the Android shell is plain Kotlin (no Capacitor/Tauri)** | Owner: "android first, firebase is fine". FCM is the only way to ring an Android app that is closed; payloads will be encrypted to the device as Web Push is today (docs/NATIVE_APPS.md §4.3). Plain Kotlin was the plan's recommendation and the owner didn't object: the cross-platform part is the website, and what is left is Android-only code a framework would only wrap. Spike S1 emulator half passed the same day (§7 there) |
 
 
 ## 15. Call invariants (binding — calls shipped 2026-12-03, docs/CALLS.md)
