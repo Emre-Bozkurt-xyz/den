@@ -32,6 +32,10 @@ export interface MessageRun {
   key: string;
   senderId: string;
   blocks: MessageBlock[];
+  /** docs/CALLS.md — a `kind='system'` message (a call) is always its own
+   *  run of one, rendered as a centred card: it never joins a sender's run,
+   *  and a message right after it starts a fresh run. */
+  system?: true;
 }
 
 /** Only *bare* ready photos/videos fan out. A caption makes the item a
@@ -61,10 +65,15 @@ export function groupMessages(messages: Message[], { stack }: { stack: boolean }
   const runs: MessageRun[] = [];
 
   for (const m of messages) {
+    if (m.kind === 'system') {
+      runs.push({ key: m.id, senderId: m.senderId, blocks: [{ kind: 'single', message: m }], system: true });
+      continue;
+    }
     const current = runs[runs.length - 1];
     const prev = current ? lastMessageOf(current) : null;
     const continues =
       current !== undefined &&
+      !current.system &&
       prev !== null &&
       current.senderId === m.senderId &&
       Date.parse(m.createdAt) - Date.parse(prev.createdAt) <= RUN_WINDOW_MS;

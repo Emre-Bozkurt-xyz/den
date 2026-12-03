@@ -6,7 +6,7 @@
 
 Private, self-hosted chat + media app (PWA) for a closed friend circle. Invite-only, owner-hosted (VPS + Postgres + Cloudflare R2), $0 to Apple — iOS is served via installed PWA at **`den.ems-place.com`** (domain locked forever: future passkeys bind to it as rpID).
 
-**Shipped:** auth (invite + password), friending, DMs + group chats, realtime text over WS, media messages (image/video/voice) with presigned R2 upload + server-side processing, per-chat gallery (masonry grid + voice archive) with booru-style tag search and batch tagging, web push (incl. iOS installed PWA — verified on hardware), message soft-delete with undo + multi-select, message replies + reactions, full PWA polish pass (design tokens, dark mode, back-gesture bridge, safe areas), nightly `pg_dump` → R2 backups.
+**Shipped:** auth (invite + password), friending, DMs + group chats, realtime text over WS, media messages (image/video/voice) with presigned R2 upload + server-side processing, per-chat gallery (masonry grid + voice archive) with booru-style tag search and batch tagging, web push (incl. iOS installed PWA — verified on hardware), message soft-delete with undo + multi-select, message replies + reactions, full PWA polish pass (design tokens, dark mode, back-gesture bridge, safe areas), nightly `pg_dump` → R2 backups, **voice + video calls** (DMs + groups, self-hosted LiveKit on the VPS, ML noise suppression — docs/CALLS.md).
 
 **Deliberate non-goals:** public discovery, user search beyond friends, moderation/reporting/blocking, E2EE in v1 (honest model: owner can technically read the DB; E2EE is roadmap).
 
@@ -21,6 +21,7 @@ Private, self-hosted chat + media app (PWA) for a closed friend circle. Invite-o
 | Media storage | Cloudflare R2 (prod) / MinIO (dev compose) | Same S3 client code; swap is env-only. Bucket private, presigned URLs only. |
 | Realtime | socket.io (rooms, reconnect) | Cookie-authed handshake. |
 | Push | `web-push` + VAPID | iOS ≥16.4 installed-PWA only; gesture-gated permission prompt. |
+| Calls | LiveKit SFU (v1.13, systemd on the VPS) + `livekit-client` / `livekit-server-sdk`; RNNoise/GTCRN WASM worklets (`@sapphi-red/web-noise-suppressor`) | docs/CALLS.md, §15. Den mints tokens + owns call state; LiveKit owns media. Signaling `den.ems-place.com/rtc` (VPS Caddy), media UDP/TCP direct to the droplet IP. |
 | Auth | Session cookie (httpOnly/Secure/SameSite=Lax) + `sessions` table; argon2id via `@node-rs/argon2` | No JWTs. `Secure` is prod-only (dev is http). |
 | Deploy | Docker Compose (postgres, api, caddy, minio-in-dev) + Caddy TLS; GitHub Actions → self-hosted runner | `deploy/`. Push to `main` runs a `verify` job (typecheck, lint, tests against throwaway Postgres + MinIO, GitHub-hosted) and only then `deploy/deploy.sh` on the host — the same script a human runs: build → pre-migration local dump → migrate in a one-off container while the old api serves → health-gated api swap → `:previous` images kept for a one-line rollback (§16). Images `npm ci` against the lockfile; the api runs as non-root `node`. Static assets: `/assets/*` immutable 1y **only if the file exists** (a missing hashed asset is a `no-store` 404, never the SPA fallback), else `no-cache` — deploys must stay visible to installed PWAs. Caddy sets the security headers (`nosniff`, `Referrer-Policy`, `X-Frame-Options`, HSTS without `includeSubDomains`, and a CSP of `frame-ancestors 'none'` only). |
 
@@ -34,6 +35,9 @@ Private, self-hosted chat + media app (PWA) for a closed friend circle. Invite-o
                  │        └──► [web-push → APNs/FCM]
                  ▼ (in-process queue, post-upload-complete)
           [sharp / ffmpeg] ──► [R2 / MinIO]
+
+[browser] ──WSS /rtc──► [VPS Caddy] ──► [LiveKit SFU] ◄──UDP/TCP media── [browser]
+                                          │ webhooks ──► [Fastify API]  (call state in Postgres)
 ```
 
 Core flows:
@@ -49,6 +53,7 @@ Core flows:
   api.ts        — every REST DTO + limits (ChatLimits, MediaLimits, ReactionLimits…)
   ws.ts         — WsEnvelope, WsType registry, payload types, reserved-prefix guard
   tags.ts       — tag normalization + booru query parser (client AND server import this)
+  calls.ts      — CallInfo + call DTOs, CallLimits, room-name helpers, call summary text
 
 /server/src
   app.ts, server.ts, ws.ts   — Fastify wiring, socket.io handshake/rooms, WS message.send path
@@ -77,6 +82,11 @@ Core flows:
     tags.ts                  — tag registry, usage counts, add/remove
   gifs/klipy.ts              — Klipy API client: the ONLY module that knows its wire format
                                (host allowlist, slug validation, rendition choice by width)
+  calls/                     — docs/CALLS.md
+    livekit.ts               — the ONLY module that talks to LiveKit (tokens, RoomService,
+                               webhook verify) behind a MediaBackend interface (fakeable)
+    service.ts               — call lifecycle: start/join (one open call per chat), decline,
+                               leave, end rule, webhook apply, 15s reconciler, kick
   realtime/
     rooms.ts                 — chatRoom()/userRoom() naming
     presence.ts              — per-socket "which chat is on screen" (docs/NOTIFICATIONS.md §2.1);
@@ -86,7 +96,7 @@ Core flows:
   push/                      — web-push send, per-recipient payload, urgency/TTL/topic,
                                404/410 subscription pruning
     endpoint.ts              — push endpoint validation + push-service allowlist (subscribe AND send)
-  routes/                    — auth, passkeys, chats, friends, gallery, gifs, media, push, stage,
+  routes/                    — calls (incl. the LiveKit webhook), auth, passkeys, chats, friends, gallery, gifs, media, push, stage,
                                integrations-vault, admin, debug, health (the Stage 0 voice PoC is gone)
   scripts/                   — invite CLI, backup.ts, backfill-dims.ts, backfill-waveform.ts (one-offs)
   db/schema.ts               — Drizzle schema (source of truth for the data model)
@@ -111,6 +121,13 @@ Core flows:
                                app badge (docs/NOTIFICATIONS.md)
     vapid.ts                 — base64url→Uint8Array; imported by BOTH the app and sw.ts
     chats.ts, friends.ts, gallery.ts, gifs.ts, media.ts, tags.ts, pwa.ts, datetime.ts, auth.ts
+    calls.ts                 — calls REST client, open-calls cache helpers, shouldRing, the
+                               call.state frame bus (realtime → lazy engine)
+    call/                    — docs/CALLS.md §6: CallProvider (LIGHT, main bundle: open-calls
+                               query + actions + lazy layer); engine.ts/controller.ts (LAZY: the
+                               LiveKit Room, mic pipeline, devices, PTT, wake lock); noise.ts
+                               (RNNoise/GTCRN/gate worklet processor, types-only livekit import);
+                               settings.ts (per-device prefs); sounds.ts (synthesized ring)
   hooks/                     — useMessages (infinite keyset), useGallery, useChats, useIsMobile (≤768px)…
   components/                — ChatView (the big one: list, composer, selection, gestures),
                                Composer, MessageFocusMenu, MessageActions, MediaBubble, MediaStack,
@@ -118,11 +135,13 @@ Core flows:
                                TagSearchInput, GifPanel (composer-replacing Klipy picker),
                                ChatList, FriendsScreen, NewGroupScreen, AuthScreen,
                                Profile, InstallInstructions, ScreenHeader…
+    call/                    — CallLayer (lazy), CallScreen, ParticipantTile, IncomingCall,
+                               CallMiniBar, CallSettingsPanel (also in Settings), CallCard (timeline)
   sw.ts                      — custom service worker (injectManifest): push (renotify), deep-link
                                notificationclick, notification clear-on-open, badge upkeep,
                                pushsubscriptionchange re-subscribe, update()-on-foreground + auto-reload
 
-/deploy      — docker-compose.yml, Caddyfile, Dockerfiles, deploy.sh (the one deploy path), backup.sh,
+/deploy      — livekit/ (VPS runbook, prod config template, dev config), docker-compose.yml, Caddyfile, Dockerfiles, deploy.sh (the one deploy path), backup.sh,
                alert.sh (opt-in failure alert), systemd timer + alert unit, README (rollback, restore)
 /.github/workflows/deploy.yml — verify (GitHub-hosted) → deploy (self-hosted runner on the prod host)
 /docs        — this file, active feature plans (e.g. MESSAGE_SEARCH.md), archive/
@@ -132,7 +151,7 @@ Core flows:
 
 **Truth:** `server/src/db/schema.ts` + `server/drizzle/` migrations (never edit an applied migration; add new ones). Tables:
 
-`users`, `auth_identities`, `webauthn_credentials`, `invite_codes`, `sessions`, `push_subscriptions`, `friendships`, `chats`, `chat_members`, `messages`, `media`, `tags`, `media_tags`, `message_reactions`, `embeds`, `vault_links`, `login_failures`, `security_events`, `app_settings`.
+`users`, `auth_identities`, `webauthn_credentials`, `invite_codes`, `sessions`, `push_subscriptions`, `friendships`, `chats`, `chat_members`, `messages`, `media`, `tags`, `media_tags`, `message_reactions`, `embeds`, `vault_links`, `login_failures`, `security_events`, `app_settings`, `calls`, `call_members`.
 
 Modeling rules (locked):
 - **DMs are 2-member chats with `is_group=false`** (`dm_key` = "minId:maxId" enforces pair uniqueness). Never special-case DMs — this is the future-calls branch point and nothing else.
@@ -148,6 +167,7 @@ Modeling rules (locked):
 - **Passkeys** (no migration — `webauthn_credentials` has existed since 001, which is the INSERT-pattern payoff it was created for; docs/PASSKEYS.md): one row per credential, N per user by design (synced platform passkeys cover most second devices for free; cross-device QR registers a local one). `sign_count` is checked **conditionally** — Apple and Google always report `0` and that must never read as an attack, but a counter actually in use that fails to advance means a cloned credential and is refused. Challenges ride a short-lived **signed, path-scoped cookie** rather than a table, following the Vault PKCE precedent (a cookie *is* the one-time row). ⚠️ **rpID is `den.ems-place.com` forever** — owner confirmed the domain final 2026-08-26; a domain move would invalidate every credential for everyone with no migration path. Passkeys AUTHENTICATE only: account creation is still invite + password, and per Option A every account keeps a password permanently.
 - **Owner console substrate** (migration 016, docs/ADMIN_CONSOLE.md): `security_events` (append-only history — kind, optional `user_id`/`username`, optional `actor_user_id` for owner actions, `data` jsonb), plus `users.is_owner`, `users.disabled_at` and `invite_codes.revoked_at` (both soft, invariant 8). ⚠️ `security_events` is **not** a duplicate of `login_failures`: that one is a live counter deleted on successful login ("is this locked right now?"), this one is durable history that never deletes ("what happened last Tuesday?"). Merging them breaks whichever job loses. ⚠️ `is_owner` is set **only** by `npm run owner grant` from the host shell — no route, no in-app toggle, not even for an existing owner — so a fully compromised session cannot escalate.
 - **Sign-in freeze** (migration 017, docs/SIGNIN_FREEZE.md): `users.logins_frozen_at` (per account) and `app_settings.signins_frozen_at` (server-wide, a singleton row seeded by the migration). Either being set means **no new session may be created** for that account — password *or* passkey, even with correct credentials — while every existing session keeps working untouched. ⚠️ Two switches on purpose: lifting a global lockdown must not silently clear the per-user freezes an owner set during the same incident. ⚠️ This is deliberately **not** "block unknown devices", which was the original request: Den has no device identity, and the only signal (`sessions.user_agent`) is copied trivially by an attacker and rewritten by every browser update — it would admit attackers and lock out real users. Refusing to mint sessions identifies nothing and so can be forged by nobody. ⚠️ `resolveSession` must NEVER consult these columns, or freezing would sign everyone out instead of bolting the door. Both login paths check **after** the credential verify, so the freeze can't be used to enumerate accounts. `app_settings` is Den's first config table — keep it to genuinely global operational state.
+- **Calls** (migration 0020, docs/CALLS.md §2): `calls` (chat, starter, `message_id` → the call's `kind='system'` timeline message, `video`, `started_at`/`answered_at`/`ended_at`, `end_reason` ∈ completed|missed|declined) with the partial unique index **`calls_one_open_per_chat (chat_id) WHERE ended_at IS NULL`** — two simultaneous starts converge on one call because the second insert fails and its caller joins the first. `call_members (call_id, user_id)` PK: `in_call` (LiveKit's view — written only by webhooks/reconciler), `joined_at`, `left_at`, `declined_at`. Neither table is soft-deleted: a call is history; the user-facing artefact is its message, which follows normal message soft-delete. The message `body` is a human summary rewritten at end, so previews/search/quotes need no call code.
 - **Auth is provider-ready by design:** `auth_identities` + `webauthn_credentials` exist from migration 001 but **nothing writes to them yet**. Invites authorize, providers authenticate; match OAuth users on `(provider, provider_user_id)`, never email; a user always keeps ≥1 login method.
 - **Message search** (migration 006, docs/MESSAGE_SEARCH.md): `pg_trgm` extension + `idx_messages_body_trgm` gin trigram index on `messages.body` — substring search (ILIKE), not tsvector FTS, so mixed-language/partial-word queries behave like Discord's search instead of a stemmer.
 - **Message edit** (migration 007, docs/MESSAGE_EDIT.md): `messages.edited_at` (nullable timestamptz), set the first time a message's body is edited. Own messages with a non-empty body only (text + media captions — the edit only ever touches `body`, never `media`); no time limit. No index needed — the existing trigram index covers edited bodies automatically.
@@ -242,6 +262,12 @@ POST   /chats/:id/stage/docs/:docId/portal        → {portalUrl} (single-use; n
 GET    /chats/:id/stage/documents?query=          (clone picker, listed with the VIEWER's Vault token)
 GET    /chats/:id/stage/rendered/:vaultDocumentId (server-relayed sanitized HTML; client never calls Vault)
 
+GET  /calls/active                       (open calls in MY chats — reconnect resync of the ring/banner state)
+POST /chats/:id/call {video?}            → {call, url, token}  (start, or join the open one; docs/CALLS.md §3)
+POST /calls/:id/decline · POST /calls/:id/leave   → {call}
+POST /calls/livekit-webhook              (NO session — verified by LiveKit's JWT over the raw body sha256)
+     (calls: all 503 service_unavailable when LiveKit isn't configured; MeResponse.callsEnabled hides the UI)
+
 GET  /health
 ```
 
@@ -265,7 +291,7 @@ Current types: `hello ping pong error` · `message.send message.new` · `chat.cr
 
 Rules:
 - New features add `type` values to the `WsType` registry — never a second envelope or side-channel.
-- **`call.signal.*` / `call.state.*` prefixes are reserved** (guarded by `isReservedWsType`) for future calls.
+- **Calls** (docs/CALLS.md §3): `call.state.updated` `{call}` — server → `chat:{id}` only, a full `CallInfo` snapshot on every change; clients replace, never merge. **Inbound `call.*` frames are still dropped** by `isReservedWsType` — clients never write call state. `call.signal.*` stays reserved and unused (LiveKit carries SDP/ICE on its own connection).
 - The `error` type goes to a single socket with `reqId` correlation, never to a room.
 - Chat creation must join **all** members' live sockets to the new room, including the creator's (past bug).
 - Client-side echo dedup: optimistic writes register a pending key (reqId for sends, `messageId:emoji:action` for reactions) consumed by the server's own echo; other users' frames always apply.
@@ -346,6 +372,7 @@ Dev device: Samsung, with the PWA installable in **both Chrome and Firefox** —
 - **Staged attachments / blur (docs/MEDIA_ATTACHMENTS.md §5.7, all unverified on iOS):** `filter: blur()` over several images in a scrolling list (perf on older iPhones); HEIC object-URL previews in the composer tray (Safari decodes them, Chrome doesn't — so the `onerror` fallback tile is precisely the path that should *not* fire on iOS); the tray's interaction with `--kb-inset` while the keyboard is open, and the attachment-sheet-vs-keyboard handoff; multi-select through the iOS photo picker via `<input multiple>`.
 - **GIFs (docs/GIFS.md §13):** ✅ owner reports GIFs working on iOS, 2026-08-26. Remaining specifics, unconfirmed individually — animated-WebP decode in an installed PWA; several looping GIFs in a scrolling list (perf on older iPhones — same class as the blur-perf flag above); the picker↔keyboard handoff and the panel's `--kb-inset` behaviour now that it owns the bottom edge; the composer's leading slot at 360px, which now holds attach **and** GIF alongside the input. Note the aspect-hint path (§5) is one of the rare places iOS should behave *better*: Safari decodes HEIC, so it will produce a hint where Chrome cannot.
 - **Audit fixes, 2026-11-18 (§14), all unverified on devices:** (1) **logout → login push re-binding on iOS without a re-prompt** — log out, log in as someone else on the same iPhone, and confirm notifications arrive for the new account and stop for the old one, with no permission prompt (the browser subscription is kept; only the server row moves). (2) **Push subscribe still accepted** on the Samsung (FCM, Chrome and Firefox's Mozilla autopush) and on iOS (`web.push.apple.com`) now that production enforces the allowlist — a refusal logs `push subscribe refused` with the host. (3) **Upload stall/resume and cancel-item on iOS** — background the PWA mid-album, come back, and check a frozen PUT is called stalled and retryable rather than hanging; ✕ a tray item mid-upload and confirm it is not sent. (4) **Deferred SW-update reload on iOS `visibilitychange`** — with a draft in the composer an update must wait; switching away must then apply it; with an upload running it must never reload. (5) **Portrait iPhone video orientation and GPS removal** after the metadata strip, on both the remux and the transcode path (check the stored file's metadata, not just playback). (6) **HEVC fallback playback on iOS** — a long iPhone HEVC clip that hits the 90s transcode cap is stored as an `hvc1`-tagged stream copy and must still play in Safari. (7) **Lost-ack send → single bubble after resync** — send on a flaky link (or airplane-mode right after Send), recover, and confirm one message, no duplicate after Retry.
+- **Calls (docs/CALLS.md §7, 2026-12-03) — verified in headless Chromium against real LiveKit (two- and three-party, real media, every noise mode), NOTHING on a phone yet.** The device gate, highest risk first: (1) **iOS installed PWA, answer + talk**: does `getUserMedia` + the 48 kHz worklet pipeline run, and is the call audible (WebAudio-processed mic tracks have historically dropped iOS output volume / forced the earpiece — if so, *Standard* skips the worklet and is the workaround); (2) **iOS backgrounding**: lock the phone mid-call — media stops (expected, no CallKit); confirm LiveKit reconnects on return and the other side sees a ≤20s blip, not a dropped call; (3) **call push**: ring on a locked iPhone and Samsung (Android keeps it up via `requireInteraction` + vibration; iOS shows an ordinary notification), tap → app opens on the ring, answer works from that cold start (the ringtone is silent there — no gesture yet — which is expected); (4) **Samsung/Chrome**: RNNoise default on a mid-range phone without crackle (watch for the "switched to Standard" notice), front/back camera flip, minimized pill over the tab bar/composer; (5) **TURN path**: a call on cellular with Wi-Fi off; (6) **desktop**: screen share incl. tab audio, push-to-talk, speaker picker (Chrome/Firefox; Safari has no `setSinkId`). ⚠️ No phone browser can screen-share — hidden on coarse pointers.
 - Real-device-verified so far (2026-07-21/22, prod): iOS push, iOS voice round-trip, install flow, Android PWA general pass. Still unverified on iOS: HEIC upload, cold-start session persistence, most touch-gesture feel, clipboard image paste (long-press → Paste with an image copied — `docs/IMAGE_PASTE.md`). Also needs a dev-device check: Android Samsung-keyboard clipboard-image paste; the 2026-08-13 keyboard re-pin (focus the composer at the bottom of a chat → newest message stays visible above the keyboard; scroll up into history, focus the composer → the view must *not* jump).
 
 ## 13. Roadmap & icebox
@@ -377,7 +404,7 @@ Dev device: Samsung, with the PWA installable in **both Chrome and Firefox** —
 3. ~~Read receipts~~ — shipped 2026-07-23 out of order, `docs/RECEIPTS.md` (sent/delivered/seen/failed). ~~Typing indicators~~ — **shipped 2026-08-26**, `docs/TYPING_INDICATORS.md`, no migration. Item 3 is now complete.
 4. ~~Replies/reactions~~ — shipped 2026-07-22 out of order.
 5. **E2EE v2** (libsodium sealed-box, per-chat keys wrapped per-member; tags stay plaintext — decide then).
-6. **Calls** — see §15 below.
+6. ~~**Calls**~~ — **shipped 2026-12-03, pulled ahead of E2EE v2** (owner's call), `docs/CALLS.md`, migration 0020. Voice + video for DMs and groups over a self-hosted LiveKit SFU on the VPS; RNNoise/GTCRN noise suppression with a voice gate and push-to-talk; desktop screen share. Invariants in §15. ⚠️ Device gate wholly outstanding (§12). ⚠️ TURN/TLS needs a DNS-only hostname (owner action, `deploy/livekit/README.md`). When E2EE v2 lands, calls get LiveKit insertable-streams E2EE keyed from the per-chat keys (CALLS.md §8).
 7. **Native wrappers** if PWA friction is real (Capacitor APK sideload / Tauri).
 8. ~~Server-side waveform peaks~~ (shipped 2026-07-22, `docs/VOICE_WAVEFORM.md`), ~~video transcode pipeline~~ (**shipped 2026-08-26**, `docs/VIDEO_TRANSCODE.md`, no migration — a correctness fix: iPhone HEVC was being stored as-is and labelled `video/mp4`, so it silently failed to play for most Android/Chrome users). **Per-chat export/backup remains.**
 9. ~~Per-chat message search~~ — shipped 2026-07-22 out of order, `docs/MESSAGE_SEARCH.md`.
@@ -454,14 +481,25 @@ Historical log (2026-07-17 → 2026-07-22, ~60 entries): **`docs/archive/BACKBON
 | 2026-11-18 | **Client upload + reload safety**: presigned PUTs get an idle watchdog (30s without progress, 90s once the body is sent), never a total cap; SW-update reloads are deferred while an upload is in flight or the composer has content (going hidden overrides composer content, never an upload); resume catch-up revalidates every loaded page of an open chat | A PUT over a dead connection hangs, not fails, and froze the album loop; a big video on a slow link is legitimate while bytes move. A `controllerchange` reload used to destroy drafts and abandon half-sent albums. Catch-up covered only the newest page, so changes to older messages stayed wrong until the chat was reopened |
 | 2026-11-18 | **Deploys are gated and reversible.** A `verify` job (typecheck, lint, tests against disposable Postgres + MinIO) on a GitHub-hosted runner, never triggered by pull requests. `deploy.sh` builds, takes a local pre-migration dump (failure blocks; `DEN_SKIP_BACKUP=1` overrides), migrates in a one-off container while the old api serves, swaps the api only past a real `/health` check, and keeps `:previous` images for a one-line rollback — **so migrations must stay backward-compatible with the code they replace**. The api container runs as non-root | Deploys shipped untested code straight onto the prod host and migrated after the swap, so new code served the old schema (and kept serving it if the migration failed), with no undo for either. The self-hosted runner IS the prod host, which is why a PR may never trigger a workflow |
 | 2026-11-18 | **Backup failure alerts and `age` encryption of dumps exist but are opt-in**; media still has no second copy (options in `deploy/README.md`, owner decision pending) | A failed nightly backup alerted nobody, and dumps sat in R2 as plaintext next to the credentials that read them. Both need owner-side setup (an alert target, a key held off the server). A media copy is a cost/storage decision only the owner can make |
+| 2026-12-03 | **Calls pulled forward ahead of E2EE v2** (roadmap #6 before #5); new deps approved: `livekit-server-sdk`, `livekit-client`, `@sapphi-red/web-noise-suppressor`, plus the LiveKit server binary on the VPS | Owner's call ("introducing dependencies for this work is completely fine"). Calls are transport-encrypted to the SFU; the honest model is unchanged (operator could intercept, same as messages) until E2EE v2, which will key LiveKit's insertable-streams E2EE from the per-chat keys |
+| 2026-12-03 | **One SFU path for every call — LiveKit for 1:1 too**, replacing BACKBONE §11's "1:1 P2P, groups SFU" | One code path; 1:1 calls get simulcast, adaptive layers, RED and LiveKit's reconnect for free; and it honours "never special-case DMs" better than a P2P branch would. Bandwidth is not a constraint for this circle (owner) |
+| 2026-12-03 | **LiveKit runs on the VPS (systemd), not in the compose stack; signaling at `den.ems-place.com/rtc` via the VPS Caddy; advertised on the droplet IP, not the reserved IP** | Media needs public UDP and low latency; the mini PC is behind an HTTP-only frp tunnel. Routing `/rtc*` + `/twirp/*` at the VPS Caddy needs no new DNS (the domain is Cloudflare-proxied, which carries WSS fine). DigitalOcean reserved-IP traffic arrives on an anchor address but replies leave from the droplet IP, so advertising the reserved IP would break ICE. LiveKit's built-in TURN replaces the planned coturn |
+| 2026-12-03 | **`call.signal.*` stays unused; LiveKit's own signaling connection carries SDP/ICE.** Den's envelope carries only app-level call state (`call.state.updated`, server→room) | Invariant 4 forbids a second *app* envelope/side-channel; media negotiation is the media plane, owned by the SFU protocol, and relaying it through socket.io would add a hop and a protocol to maintain for nothing |
+| 2026-12-03 | **Call state = Postgres, driven by LiveKit webhooks + a 15s reconciler; clients never report presence** | Webhooks are at-most-once and an api restart loses in-memory timers; the reconciler (also at boot, and on every ring timeout) makes LiveKit's participant list the truth for `in_call`, so no lost event can leave a call stuck open. Same invariant-3 posture as everything else |
+| 2026-12-03 | **End rule: an answered call ends when ≤1 participant remains (once two have actually been connected); an unanswered one ends at the 45s ring timeout as missed/declined, or when the caller cancels** | Phone semantics for 1:1 without branching on DMs — the same rule keeps the last group member from sitting alone in a "call". LiveKit's 20s `departure_timeout` absorbs network blips, so `participant_left` means really gone. The "two ever connected" guard stops a fast answer from ending a call before the caller's own connection finishes |
+| 2026-12-03 | **Calls are a `kind='system'` message + `calls.message_id`**, body = human summary (`📞 Missed call`, `📹 Video call · 12:04`) | The check constraint already allowed `system`; chat-list previews, search exclusion and reply quotes work with zero call-specific code. `Message.call` is hydrated from `calls` for the card; live state rides `call.state.updated` |
+| 2026-12-03 | **Noise suppression: RNNoise (High, phone default) and GTCRN (Max, desktop default) via `@sapphi-red/web-noise-suppressor`, plus a voice gate; DeepFilterNet3 deferred** | The only packaged DeepFilterNet web build fetches an 8 MB model + wasm from a third-party CDN (invariant 10; it also 403s direct fetches) and is too heavy for phones. GTCRN (2024) is ~200 KB and handles clicks/typing well. All WASM is bundled by Vite and served by Den. A failed/silent worklet falls back to the browser's suppression with a visible notice — never a silent mic |
+| 2026-12-03 | **Call settings are per-device (`localStorage`), not `users.settings`** | Device ids only mean something on the device that reported them, and the right noise mode depends on that device's CPU. Nothing in them is data another member needs, so invariant 3 isn't bent |
 
 
-## 15. 🔮 Call-readiness invariants (still binding)
+## 15. Call invariants (binding — calls shipped 2026-12-03, docs/CALLS.md)
 
-No call code exists; these keep calls bolt-on-able:
-1. DMs stay 2-member chats (`is_group=false`) — the only branch point.
-2. `call.signal.*` / `call.state.*` WS prefixes stay reserved.
-3. TURN awareness: the VPS will eventually host coturn; don't install it now.
+1. **No DM special-casing in call logic.** Server lifecycle, the end rule ("answered, ≤1 left ⇒ over") and decline handling are identical for every chat. The ONLY `is_group` branch is ring UX in `components/call/IncomingCall.tsx` (full-screen ring vs join banner).
+2. **Den is the only token minter**, always after `assertMember`; room-scoped, publish+subscribe only. LiveKit runs `auto_create: false`.
+3. **Call state is server truth**: Postgres, written from LiveKit webhooks + the 15s reconciler — never from a client. Inbound `call.*` WS frames stay dropped by the guard; `call.state.updated` is server → room only, a full snapshot clients replace.
+4. **`call.signal.*` stays reserved and unused** — LiveKit's own signaling carries SDP/ICE (§14 2026-12-03).
+5. **Media never transits the mini PC or Cloudflare**: LiveKit lives on the VPS (`deploy/livekit/`), advertised on the droplet IP. Its built-in TURN replaces the coturn the old invariant anticipated.
+6. **livekit-client stays out of the main bundle**: it is reachable only through `lib/call/engine.ts` and `components/call/CallLayer.tsx`, both lazy. `lib/call/noise.ts` imports it types-only so the Settings mic test stays light.
 
 ## 16. Working on Den
 

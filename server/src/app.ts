@@ -25,6 +25,7 @@ import { integrationsVaultRoutes } from './routes/integrations-vault.js';
 import { stageRoutes } from './routes/stage.js';
 import { debugRoutes } from './routes/debug.js';
 import { adminRoutes } from './routes/admin.js';
+import { callRoutes } from './routes/calls.js';
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
@@ -143,6 +144,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await app.register(stageRoutes, { prefix: '/api' });
   await app.register(debugRoutes, { prefix: '/api' });
   await app.register(adminRoutes, { prefix: '/api' });
+  await app.register(callRoutes, { prefix: '/api' });
 
   return app;
 }

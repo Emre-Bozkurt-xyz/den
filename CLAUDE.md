@@ -14,7 +14,7 @@ The MVP-era design history (full rationale, stage-by-stage verification notes, ~
 
 - **Feature work follows the roadmap** (PROJECT.md §13). New feature ideas outside it go to the Icebox section, or get an explicit owner decision (logged in §14) to pull them forward. Non-trivial features get a short plan doc in `docs/` first (pattern: `docs/MESSAGE_SEARCH.md`).
 - Auth is still invite code + password only. `auth_identities` and `webauthn_credentials` exist in the schema but **nothing writes to them** — do not implement OAuth or passkeys until their roadmap slot arrives. Don't repurpose the reserved `/auth/oauth/*` and `/auth/passkey/*` route paths.
-- No call code. Preserve the call-readiness invariants (PROJECT.md §15): DMs stay 2-member groups (`is_group=false`), never special-case DMs, and the `call.signal.*` / `call.state.*` WS type prefixes stay reserved.
+- Calls shipped (docs/CALLS.md, LiveKit on the VPS — `deploy/livekit/README.md`). Keep the call invariants (PROJECT.md §15): DMs stay 2-member groups (`is_group=false`) and call logic never special-cases them (ring UX is the one branch); Den is the only LiveKit token minter, always after `assertMember`; call state comes only from LiveKit webhooks + the reconciler, never from clients (inbound `call.*` WS frames stay dropped; `call.signal.*` stays reserved and unused); livekit-client stays in the lazy call chunk.
 
 ## Repo layout
 

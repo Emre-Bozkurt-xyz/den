@@ -69,7 +69,8 @@ import { SecurityEventKind, listEvents, record } from '../admin/events.js';
 import { clientIp } from '../auth/clientIp.js';
 import { generateInviteCodes } from '../admin/invites.js';
 import { disconnectSession, disconnectUser } from '../realtime/revoke.js';
-import { env } from '../env.js';
+import { removeUserFromCalls } from '../calls/service.js';
+import { callsEnabled, env } from '../env.js';
 import { AppError, forbidden, notFound, validation } from '../errors.js';
 
 const FEED_LIMIT = 50;
@@ -519,6 +520,15 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
         // survive. Without this the revoked devices' sockets kept streaming
         // every chat until they happened to reconnect (realtime/revoke.ts).
         for (const token of doomed) disconnectSession(app.io, token);
+        // docs/CALLS.md §3: revocation must reach media already flowing.
+        // LiveKit identities are per USER, not per session, so this can't
+        // target only the revoked devices — skipped when the owner is
+        // revoking their own other devices, or it would cut this one's call.
+        if (callsEnabled && userId !== me.id) {
+          removeUserFromCalls(app.io, userId).catch((err) =>
+            req.log.error({ err }, 'calls: kick on session revoke failed'),
+          );
+        }
       }
 
       const target = await db
@@ -630,6 +640,9 @@ export async function adminRoutes(app: FastifyInstance): Promise<void> {
       // explicitly — every device, since every session is gone.
       await db.delete(sessions).where(eq(sessions.userId, userId));
       disconnectUser(app.io, userId);
+      if (callsEnabled) {
+        removeUserFromCalls(app.io, userId).catch((err) => req.log.error({ err }, 'calls: kick on disable failed'));
+      }
 
       await record({
         kind: SecurityEventKind.UserDisabled,

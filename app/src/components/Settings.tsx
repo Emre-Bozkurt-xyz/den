@@ -8,6 +8,7 @@ import { PasskeysSection } from './PasskeysSection';
 import { WsProbe } from './WsProbe';
 import { KeyboardProbe } from './KeyboardProbe';
 import { ScreenHeader } from './ScreenHeader';
+import { CallSettingsPanel } from './call/CallSettingsPanel';
 import { ChevronRight } from 'lucide-react';
 
 /**
@@ -57,6 +58,14 @@ export function Settings({
 
         <PasskeysSection />
         <MediaPrivacySection me={me} />
+        {/* docs/CALLS.md §5 — per-device; the same panel the in-call sheet shows. */}
+        {me.callsEnabled && (
+          <section className="rounded-lg border border-border bg-surface-raised p-4">
+            <h3 className="mb-1 text-sm font-semibold text-text-primary">Calls</h3>
+            <p className="mb-4 text-xs text-text-secondary">Saved on this device. Changes apply to a call in progress immediately.</p>
+            <CallSettingsPanel />
+          </section>
+        )}
         <NotificationsSection />
         <VaultLinkSection />
         <DebugTools />

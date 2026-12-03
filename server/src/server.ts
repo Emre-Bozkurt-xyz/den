@@ -4,7 +4,8 @@
  */
 import { buildApp } from './app.js';
 import { attachWs } from './ws.js';
-import { env, vaultLinkingEnabled } from './env.js';
+import { callsEnabled, env, vaultLinkingEnabled } from './env.js';
+import { startCallReconciler } from './calls/service.js';
 import { closeDb } from './db/index.js';
 import { drainMediaJobs } from './media/pipeline.js';
 import { startMediaSweeper, stopMediaSweeper } from './media/sweeper.js';
@@ -56,6 +57,12 @@ async function main(): Promise<void> {
   // Recovers media stuck in 'processing' after a restart and discards
   // abandoned uploads (media/sweeper.ts). First sweep ~1 min after boot.
   startMediaSweeper(app.io, app.log);
+
+  // Calls (docs/CALLS.md §2): repairs call state against LiveKit's
+  // participant lists — a boot pass ends calls an api restart orphaned, then
+  // every 15s heals any lost webhook.
+  if (callsEnabled) startCallReconciler(app.io);
+  else app.log.warn('Calls are DISABLED — set LIVEKIT_URL, LIVEKIT_API_KEY and LIVEKIT_API_SECRET to enable.');
 
   let shuttingDown = false;
   const shutdown = async (signal: string) => {

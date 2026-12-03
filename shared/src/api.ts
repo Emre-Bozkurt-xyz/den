@@ -115,6 +115,10 @@ export interface MeResponse extends PublicUser {
    *  round-trip for one boolean. False ⇒ the client hides the GIF button
    *  entirely (nothing the user could do would fix a missing server key). */
   gifsEnabled: boolean;
+  /** docs/CALLS.md — whether the server has LiveKit configured. Same
+   *  capability-not-preference posture as `gifsEnabled`: false ⇒ the client
+   *  hides the call buttons rather than showing ones that 503. */
+  callsEnabled: boolean;
   /** Whether this account may reach `/api/admin/*` (docs/ADMIN_CONSOLE.md §4).
    *  ⚠️ A DISPLAY HINT ONLY — it decides whether the entry point renders, and
    *  nothing else. Every admin route re-checks server-side, so a client that
@@ -495,6 +499,10 @@ export interface Message {
    *  else has any use for it. Absent (not null) everywhere else; live frames
    *  correlate through the envelope's `reqId` instead. */
   clientNonce?: string;
+  /** docs/CALLS.md — present only on the `kind='system'` message that stands
+   *  for a call: that call's snapshot as of this fetch. Live state arrives on
+   *  `call.state.updated`, which replaces this in the cache. */
+  call?: import('./calls.js').CallInfo;
 }
 
 /** DMs are 2-member chats with isGroup=false — never special-cased (BACKBONE §5/§11). */

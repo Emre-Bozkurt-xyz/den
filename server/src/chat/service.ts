@@ -24,6 +24,7 @@ import { mediaInfoForMessages } from '../media/service.js';
 import { embedInfoForMessages } from '../embeds/service.js';
 import { reactionsForMessages } from './reactions.js';
 import { assertReplyTarget, replyPreviewFor, replyPreviewsForMessages } from './replies.js';
+import { attachCalls } from '../calls/service.js';
 
 async function usersByIds(ids: bigint[]): Promise<UserRow[]> {
   if (ids.length === 0) return [];
@@ -67,7 +68,9 @@ async function lastMessageOf(chatId: bigint): Promise<MessageDto | null> {
     embedInfoForMessages([row.id]),
     replyPreviewFor(row.replyToMessageId),
   ]);
-  return toMessage(row, mediaMap.get(row.id.toString()) ?? [], replyTo, [], embedMap.get(row.id.toString()) ?? null);
+  const dto = toMessage(row, mediaMap.get(row.id.toString()) ?? [], replyTo, [], embedMap.get(row.id.toString()) ?? null);
+  await attachCalls([dto]); // docs/CALLS.md — a call message previews its live state
+  return dto;
 }
 
 async function unreadCountFor(chatId: bigint, viewerId: bigint, lastReadId: bigint | null): Promise<number> {
@@ -260,21 +263,20 @@ export async function getMessagesPage(
   ]);
 
   const nextCursor = rows.length === limit ? rows[rows.length - 1]!.id.toString() : null;
-  return {
-    messages: rows.map((r) =>
-      toMessage(
-        r,
-        mediaMap.get(r.id.toString()) ?? [],
-        r.replyToMessageId ? (replyMap.get(r.replyToMessageId.toString()) ?? null) : null,
-        reactionsMap.get(r.id.toString()) ?? [],
-        embedMap.get(r.id.toString()) ?? null,
-        // Own-message nonces only — the resync merge (app lib/messageSync.ts)
-        // matches them to a local pending/failed bubble whose ack was lost.
-        viewerId,
-      ),
+  const page = rows.map((r) =>
+    toMessage(
+      r,
+      mediaMap.get(r.id.toString()) ?? [],
+      r.replyToMessageId ? (replyMap.get(r.replyToMessageId.toString()) ?? null) : null,
+      reactionsMap.get(r.id.toString()) ?? [],
+      embedMap.get(r.id.toString()) ?? null,
+      // Own-message nonces only — the resync merge (app lib/messageSync.ts)
+      // matches them to a local pending/failed bubble whose ack was lost.
+      viewerId,
     ),
-    nextCursor,
-  };
+  );
+  await attachCalls(page); // docs/CALLS.md — call snapshots on system messages
+  return { messages: page, nextCursor };
 }
 
 /** Parsed/validated search filters — the route (chats.ts) does the raw
@@ -649,7 +651,7 @@ export async function restoreMessages(viewerId: bigint, chatId: bigint, rawIds: 
     replyPreviewsForMessages(replyToIds),
     reactionsForMessages(toRestore, viewerId),
   ]);
-  return restoredRows.map((r) =>
+  const restored = restoredRows.map((r) =>
     toMessage(
       r,
       mediaMap.get(r.id.toString()) ?? [],
@@ -658,6 +660,8 @@ export async function restoreMessages(viewerId: bigint, chatId: bigint, rawIds: 
       embedMap.get(r.id.toString()) ?? null,
     ),
   );
+  await attachCalls(restored);
+  return restored;
 }
 
 // ─── message edit (post-MVP, docs/MESSAGE_EDIT.md) ──────────────────────

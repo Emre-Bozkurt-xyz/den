@@ -16,13 +16,19 @@ export interface WsEnvelope<T extends string = string, P = unknown> {
 }
 
 /**
- * Reserved WS type prefixes (BACKBONE §11). MVP must NOT emit these — they are
- * held for 🔮 calls so signaling can ride the existing socket with no protocol
- * rework. Do not repurpose them.
+ * Call WS prefixes (BACKBONE §11, docs/CALLS.md §3). Held since the MVP so
+ * calls could ride the existing socket with no protocol rework.
+ *
+ * - `call.state.*` — now in use, **server → client only** (`call.state.updated`).
+ * - `call.signal.*` — still reserved and unused: media negotiation is LiveKit's
+ *   own signaling connection, so Den never relays SDP/ICE.
+ *
+ * Inbound frames with either prefix are dropped by the server's guard — no
+ * client ever sends call state; it is derived server-side from LiveKit.
  */
 export const RESERVED_WS_PREFIXES = ['call.signal.', 'call.state.'] as const;
 
-/** True if a WS type name collides with a reserved (call.*) prefix. */
+/** True if a WS type name uses a call.* prefix (never accepted inbound). */
 export function isReservedWsType(type: string): boolean {
   return RESERVED_WS_PREFIXES.some((p) => type.startsWith(p));
 }
@@ -77,6 +83,8 @@ export const WsType = {
   DeliveredAck: 'delivered.ack',
   MessageDelivered: 'message.delivered',
   MessageRead: 'message.read',
+  // calls (docs/CALLS.md §3) — server → `chat:{id}` only, full snapshot.
+  CallStateUpdated: 'call.state.updated',
 } as const;
 
 export type WsTypeName = (typeof WsType)[keyof typeof WsType];
@@ -301,6 +309,14 @@ export interface MessageReadPayload {
   chatId: string;
   userId: string;
   messageId: string;
+}
+
+/** Server → `chat:{id}` (docs/CALLS.md §3): a call in this chat changed —
+ *  started, someone joined/left/declined, or it ended. A FULL snapshot, so
+ *  clients replace whatever they hold and never merge; a dropped frame is
+ *  healed by the next one or by the reconnect refetch of `/calls/active`. */
+export interface CallStateUpdatedPayload {
+  call: import('./calls.js').CallInfo;
 }
 
 /** Build a server→client envelope with a fresh timestamp. */

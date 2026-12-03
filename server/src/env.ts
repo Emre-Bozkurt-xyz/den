@@ -117,6 +117,17 @@ export const env = Object.freeze({
   // would leak it through request URLs, referrers and devtools. Optional in
   // every environment — unset just turns the GIF picker off (`gifsEnabled`).
   klipyApiKey: optional('KLIPY_API_KEY') || undefined,
+
+  // LiveKit SFU (docs/CALLS.md §1). All optional — unset turns calls off
+  // (`callsEnabled`), same posture as Klipy/Vault.
+  //   LIVEKIT_URL      — what BROWSERS connect to (wss://den.ems-place.com in
+  //                      prod, where the VPS Caddy routes /rtc to LiveKit).
+  //   LIVEKIT_API_URL  — what THIS SERVER calls for RoomService (/twirp);
+  //                      defaults to LIVEKIT_URL with ws→http.
+  livekitUrl: optional('LIVEKIT_URL') || undefined,
+  livekitApiUrl: optional('LIVEKIT_API_URL') || undefined,
+  livekitApiKey: optional('LIVEKIT_API_KEY') || undefined,
+  livekitApiSecret: optional('LIVEKIT_API_SECRET') || undefined,
 });
 
 export type Env = typeof env;
@@ -142,3 +153,7 @@ export const vaultLinkingEnabled = Boolean(env.vaultTokenEncKey && env.vaultClie
  * button, and there is no user action that can fix a missing server key.
  */
 export const gifsEnabled = Boolean(env.klipyApiKey);
+
+/** Are calls available (docs/CALLS.md)? Needs the browser URL and the key
+ *  pair; `GET /me` reports it so the client can hide the call buttons. */
+export const callsEnabled = Boolean(env.livekitUrl && env.livekitApiKey && env.livekitApiSecret);

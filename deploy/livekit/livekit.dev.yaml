@@ -1,0 +1,24 @@
+# Den — LOCAL DEV LiveKit config (docs/CALLS.md), for the compose `livekit`
+# service: `docker compose -f deploy/docker-compose.yml --profile dev up -d livekit`.
+# Prod config lives only on the VPS (/etc/livekit/livekit.yaml); see
+# deploy/livekit/README.md.
+port: 7880
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  node_ip: 127.0.0.1
+  use_external_ip: false
+keys:
+  # Dev-only pair; matches .env.example's LIVEKIT_API_KEY/SECRET.
+  devkey: den-dev-livekit-secret-0123456789abcdef
+room:
+  auto_create: false
+  empty_timeout: 60
+  departure_timeout: 20
+  max_participants: 16
+webhook:
+  api_key: devkey
+  urls:
+    - http://host.docker.internal:3000/api/calls/livekit-webhook
+logging:
+  level: info

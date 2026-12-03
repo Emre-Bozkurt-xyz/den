@@ -1,0 +1,32 @@
+# Den — PROD LiveKit config, as installed at /etc/livekit/livekit.yaml on the
+# VPS (root:livekit 0640). Secrets replaced by placeholders; the real pair is in
+# /etc/livekit/keys.env (0600) and in the mini PC's /opt/apps/den/secrets/.env.
+# See README.md in this directory.
+port: 7880
+logging:
+  level: info
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  # The DROPLET IP, not the reserved IP that DNS/SSH use: DigitalOcean
+  # delivers reserved-IP traffic on an anchor address but replies leave from
+  # the droplet IP, and ICE needs replies from the address it advertised.
+  node_ip: 143.110.212.191
+  use_external_ip: false
+  enable_loopback_candidate: false
+keys:
+  <LIVEKIT_API_KEY>: <LIVEKIT_API_SECRET>
+room:
+  # Rooms exist only because Den created them (calls/livekit.ts ensureRoom).
+  auto_create: false
+  empty_timeout: 60
+  departure_timeout: 20
+  max_participants: 16
+turn:
+  enabled: true
+  udp_port: 3478
+  # TURN/TLS is off until a DNS-only (grey-cloud) hostname exists — README.md.
+webhook:
+  api_key: <LIVEKIT_API_KEY>
+  urls:
+    - https://den.ems-place.com/api/calls/livekit-webhook

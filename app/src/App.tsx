@@ -13,6 +13,7 @@ import { AdminConsole } from './components/AdminConsole';
 import { InstallInstructions } from './components/InstallInstructions';
 import { RealtimeProvider } from './lib/realtime';
 import { SensitivityProvider } from './lib/sensitivity';
+import { CallProvider } from './lib/call/CallProvider';
 import { ChatList } from './components/ChatList';
 import { ChatView } from './components/ChatView';
 import { FriendsScreen } from './components/FriendsScreen';
@@ -63,7 +64,11 @@ export default function App() {
           than per-view. */}
       <SensitivityProvider>
         <BackStackProvider>
-          <AuthedApp me={me} />
+          {/* docs/CALLS.md §6 — above both the mobile and desktop trees, so a
+              call survives navigation and the breakpoint flip. */}
+          <CallProvider me={me}>
+            <AuthedApp me={me} />
+          </CallProvider>
         </BackStackProvider>
       </SensitivityProvider>
     </RealtimeProvider>
