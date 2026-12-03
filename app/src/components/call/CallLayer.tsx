@@ -20,6 +20,9 @@ import { CallScreen, useNow } from './CallScreen';
 import { CallMiniBar } from './CallMiniBar';
 import { IncomingCall } from './IncomingCall';
 
+/** Call layers mounted right now — see the unmount hangup below. */
+let mountedLayers = 0;
+
 export default function CallLayer({ me }: { me: MeResponse }) {
   const snap = useCallSnapshot();
   const { activeCalls, putCall, setSession } = useCall();
@@ -30,7 +33,18 @@ export default function CallLayer({ me }: { me: MeResponse }) {
   useEffect(() => installAudioUnlock(), []);
   // The controller outlives React; this layer unmounting means signed out
   // (or calls switched off) — never leave a media connection running then.
-  useEffect(() => () => void callController.hangup(), []);
+  // Deferred and counted: React StrictMode (dev) mounts, unmounts and remounts
+  // at once, and an immediate hangup there cancelled a join already in flight
+  // when the call button won the race with this lazy layer.
+  useEffect(() => {
+    mountedLayers++;
+    return () => {
+      mountedLayers--;
+      window.setTimeout(() => {
+        if (mountedLayers === 0) void callController.hangup();
+      }, 0);
+    };
+  }, []);
   useEffect(() => callController.configure({ onCallInfo: putCall }), [putCall]);
   useEffect(() => onCallUpdate((call) => callController.applyServerCall(call)), []);
 
