@@ -68,6 +68,24 @@ services:
       - '127.0.0.1:9000:9000'
       - '127.0.0.1:9001:9001'
 
+  # Local/dev-only LiveKit SFU (docs/CALLS.md). Prod runs LiveKit on the VPS
+  # as a systemd service, NOT in this stack: media needs the VPS's public IP
+  # and UDP, and the mini PC sits behind an HTTP-only tunnel
+  # (deploy/livekit/README.md). Webhooks go to the host's `npm run dev` API.
+  livekit:
+    image: livekit/livekit-server:v1.13.11
+    profiles: [dev]
+    restart: unless-stopped
+    command: --config /etc/livekit.yaml
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+    volumes:
+      - ./livekit/livekit.dev.yaml:/etc/livekit.yaml:ro
+    ports:
+      - '127.0.0.1:7880:7880'
+      - '7881:7881'
+      - '7882:7882/udp'
+
   api:
     build:
       context: ..
@@ -146,6 +164,13 @@ services:
       # docs/GIFS.md — optional, degrades like the Vault vars above: unset
       # just turns the GIF picker off.
       KLIPY_API_KEY: ${KLIPY_API_KEY:-}
+      # docs/CALLS.md — LiveKit SFU (on the VPS in prod). Optional, degrading
+      # like Klipy: unset turns calls off. Same --env-file trap as the Vault
+      # block above: a var missing HERE is missing at runtime.
+      LIVEKIT_URL: ${LIVEKIT_URL:-}
+      LIVEKIT_API_URL: ${LIVEKIT_API_URL:-}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-}
     # Bound to localhost only (same pattern as postgres above) — lets the
     # Vite dev server's proxy (app/vite.config.ts, default target
     # localhost:3000) reach this container directly for local testing. Not
