@@ -4,9 +4,10 @@
  * and a speaking ring. Reads LiveKit objects directly — the parent re-renders
  * on every Room event (`CallSnapshot.version`).
  */
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { MicOff } from 'lucide-react';
 import { ConnectionQuality, Track, type Participant, type VideoTrack } from 'livekit-client';
+import { chooseVideoFit, type VideoFit } from '../../lib/call/fit';
 
 export interface TileModel {
   key: string;
@@ -45,8 +46,13 @@ export function tilesFor(participants: Participant[], nameOf: (p: Participant) =
   return out;
 }
 
-export function VideoView({ track, mirror, fit }: { track: VideoTrack; mirror?: boolean; fit: 'cover' | 'contain' }) {
+/**
+ * `auto` (camera tiles): cover unless that would crop off the top and bottom of
+ * the frame — a phone's portrait video in a landscape tile (`chooseVideoFit`).
+ */
+export function VideoView({ track, mirror, fit }: { track: VideoTrack; mirror?: boolean; fit: VideoFit | 'auto' }) {
   const ref = useRef<HTMLVideoElement>(null);
+  const [autoFit, setAutoFit] = useState<VideoFit>('cover');
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -57,13 +63,31 @@ export function VideoView({ track, mirror, fit }: { track: VideoTrack; mirror?: 
       track.detach(el);
     };
   }, [track]);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || fit !== 'auto') return;
+    // Re-decide when the frame's shape changes (phone rotated, camera flipped,
+    // another simulcast layer) or the tile's does (window resized, layout).
+    const update = () => setAutoFit(chooseVideoFit(el.videoWidth, el.videoHeight, el.clientWidth, el.clientHeight));
+    update();
+    el.addEventListener('resize', update);
+    el.addEventListener('loadedmetadata', update);
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => {
+      el.removeEventListener('resize', update);
+      el.removeEventListener('loadedmetadata', update);
+      ro.disconnect();
+    };
+  }, [fit, track]);
+  const shown = fit === 'auto' ? autoFit : fit;
   return (
     <video
       ref={ref}
       autoPlay
       playsInline
       muted
-      className={'h-full w-full ' + (fit === 'cover' ? 'object-cover' : 'object-contain')}
+      className={'h-full w-full ' + (shown === 'cover' ? 'object-cover' : 'object-contain')}
       style={mirror ? { transform: 'scaleX(-1)' } : undefined}
     />
   );
@@ -87,13 +111,13 @@ function QualityBars({ quality }: { quality: ConnectionQuality }) {
 export function ParticipantTile({
   tile,
   mirrorSelf,
-  fit = 'cover',
+  fit = 'auto',
   compact = false,
   onClick,
 }: {
   tile: TileModel;
   mirrorSelf: boolean;
-  fit?: 'cover' | 'contain';
+  fit?: VideoFit | 'auto';
   compact?: boolean;
   onClick?: () => void;
 }) {

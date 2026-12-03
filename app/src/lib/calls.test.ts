@@ -9,6 +9,7 @@ import { CallLimits, callSummaryText, formatCallDuration, callIdFromRoomName, ca
 import { shouldRing, upsertActiveCall } from './calls';
 import { parseCallSettings } from './call/settings';
 import { groupMessages } from './messageGroups';
+import { chooseVideoFit } from './call/fit';
 
 const NOW = Date.parse('2026-12-03T12:00:00Z');
 
@@ -118,5 +119,29 @@ describe('groupMessages with call messages', () => {
     assert.equal(runs.length, 3);
     assert.equal(runs[1]!.system, true);
     assert.equal(runs[0]!.system, undefined);
+  });
+});
+
+describe('chooseVideoFit', () => {
+  test('portrait phone video in a landscape desktop tile is contained, not magnified', () => {
+    assert.equal(chooseVideoFit(720, 1280, 1600, 900), 'contain');
+  });
+  test('landscape webcam on an upright phone still fills (only the sides are cropped)', () => {
+    assert.equal(chooseVideoFit(1280, 720, 390, 760), 'cover');
+  });
+  test('same shape covers', () => {
+    assert.equal(chooseVideoFit(1280, 720, 1600, 900), 'cover');
+  });
+  test('a small vertical crop is still cover; past a quarter it contains', () => {
+    // 4:3 frame in a 16:10 tile: cover trims ~17% of the height.
+    assert.equal(chooseVideoFit(640, 480, 1600, 1000), 'cover');
+    // 4:3 frame in a 16:9 tile: ~25% — the boundary is inclusive.
+    assert.equal(chooseVideoFit(1200, 900, 1600, 900), 'cover');
+    // 1:1 frame in a 16:9 tile: ~44% — contain.
+    assert.equal(chooseVideoFit(720, 720, 1600, 900), 'contain');
+  });
+  test('unknown sizes keep the old cover behaviour', () => {
+    assert.equal(chooseVideoFit(0, 0, 1600, 900), 'cover');
+    assert.equal(chooseVideoFit(720, 1280, 0, 0), 'cover');
   });
 });
