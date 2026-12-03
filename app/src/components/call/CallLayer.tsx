@@ -16,7 +16,8 @@ import { callController, useCallSnapshot } from '../../lib/call/controller';
 import { installAudioUnlock, startRingback, startRingtone } from '../../lib/call/sounds';
 import { useChats } from '../../hooks/useChats';
 import { useBackHandler } from '../../lib/backStack';
-import { CallScreen, useNow } from './CallScreen';
+import { onShellMessage, postToShell, shell } from '../../lib/native/bridge';
+import { CallPip, CallScreen, useNow } from './CallScreen';
 import { CallMiniBar } from './CallMiniBar';
 import { IncomingCall } from './IncomingCall';
 
@@ -28,6 +29,7 @@ export default function CallLayer({ me }: { me: MeResponse }) {
   const { activeCalls, putCall, setSession } = useCall();
   const { data: chatsData } = useChats();
   const [dismissed, setDismissed] = useState<Set<string>>(() => new Set());
+  const [pip, setPip] = useState(false);
   const now = useNow(2000);
 
   useEffect(() => installAudioUnlock(), []);
@@ -79,11 +81,33 @@ export default function CallLayer({ me }: { me: MeResponse }) {
   const callChat = chatOf(sessionChatId);
   const title = callChat ? chatDisplayName(callChat, me.id) : 'Call';
 
+  // Native shell (docs/NATIVE_APPS.md §4.2): while a call is live, the Android
+  // app holds a foreground service so leaving the app doesn't kill the call.
+  const nativeVideo = snap.cameraEnabled || snap.screenSharing;
+  const nativeCallId = snap.call?.id ?? null;
+  useEffect(() => {
+    if (!shell) return;
+    if (!inCall || !sessionChatId) {
+      postToShell({ type: 'call.ended' });
+      return;
+    }
+    postToShell({ type: 'call.active', callId: nativeCallId, chatId: sessionChatId, video: nativeVideo, title });
+  }, [inCall, sessionChatId, nativeCallId, nativeVideo, title]);
+  useEffect(
+    () =>
+      onShellMessage((msg) => {
+        if (msg.type === 'call.hangup') void callController.hangup();
+        else if (msg.type === 'pip') setPip(msg.active);
+      }),
+    [],
+  );
+
   const dismiss = (id: string) => setDismissed((s) => new Set(s).add(id));
 
   return (
     <>
-      {inCall && (snap.minimized ? <CallMiniBar snap={snap} me={me} title={title} /> : <CallScreen snap={snap} chat={callChat} me={me} title={title} />)}
+      {inCall && pip && <CallPip snap={snap} chat={callChat} me={me} />}
+      {inCall && !pip && (snap.minimized ? <CallMiniBar snap={snap} me={me} title={title} /> : <CallScreen snap={snap} chat={callChat} me={me} title={title} />)}
 
       {incoming && (
         <IncomingCall

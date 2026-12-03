@@ -265,3 +265,26 @@ export function CallScreen({ snap, chat, me, title }: { snap: CallSnapshot; chat
     </div>
   );
 }
+
+/**
+ * Android Picture-in-Picture (docs/NATIVE_APPS.md §4.2): the app's window
+ * shrinks to a corner tile, so show one video and nothing to tap — PiP
+ * windows take no touches but "expand" and "close".
+ */
+export function CallPip({ snap, chat, me }: { snap: CallSnapshot; chat: ChatSummary | null; me: MeResponse }) {
+  const room = snap.room;
+  const nameOf = (p: Participant): string =>
+    p.isLocal ? me.displayName : chat?.members.find((m) => m.id === p.identity)?.displayName ?? p.name ?? 'Someone';
+  const tiles = room ? tilesFor([...room.remoteParticipants.values(), room.localParticipant], nameOf) : [];
+  // A screen share first, then whoever else has video, then anyone else.
+  const main =
+    tiles.find((t) => t.isScreen && !t.isLocal) ??
+    tiles.find((t) => !t.isLocal && t.video) ??
+    tiles.find((t) => !t.isLocal) ??
+    tiles[0];
+  return (
+    <div className="fixed inset-0 bg-neutral-950" style={{ zIndex: 120 }} role="dialog" aria-label="Call (picture-in-picture)">
+      {main && <ParticipantTile tile={main} mirrorSelf={false} compact />}
+    </div>
+  );
+}
