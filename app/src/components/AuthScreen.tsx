@@ -1,12 +1,24 @@
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { AuthLimits } from '@den/shared';
+import { AuthLimits, type MeResponse } from '@den/shared';
 import { AtSign, Fingerprint, KeyRound, Loader2, Lock, User as UserIcon } from 'lucide-react';
-import { login, register } from '../lib/auth';
+import { fetchMe, login, register } from '../lib/auth';
 import { ApiFetchError } from '../lib/api';
 import { PasskeyCancelled, loginWithPasskey, passkeysSupported } from '../lib/passkeys';
 
 type Mode = 'login' | 'register';
+
+/**
+ * The login/register/passkey responses carry only the PublicUser; the app runs
+ * on the whole MeResponse (callsEnabled, gifsEnabled, settings, isOwner).
+ * Priming ['me'] with the bare user hid the call buttons, among other things,
+ * until the next reload. Load /me before switching over instead.
+ */
+async function signedInMe(): Promise<MeResponse> {
+  const me = await fetchMe();
+  if (!me) throw new Error('Signed in, but the session did not stick. Try again.');
+  return me;
+}
 
 /** Login / register screen. Shown whenever there is no session (App gates on it). */
 export function AuthScreen() {
@@ -23,13 +35,12 @@ export function AuthScreen() {
 
   const mutation = useMutation({
     mutationFn: async () => {
-      if (mode === 'login') return login({ username, password });
-      return register({ inviteCode: inviteCode.trim(), username, displayName, password });
+      if (mode === 'login') await login({ username, password });
+      else await register({ inviteCode: inviteCode.trim(), username, displayName, password });
+      return signedInMe();
     },
-    onSuccess: (user) => {
-      // Prime the cache so the app switches over without a refetch flash.
-      qc.setQueryData(['me'], user);
-    },
+    // Prime the cache so the app switches over without a refetch flash.
+    onSuccess: (me) => qc.setQueryData(['me'], me),
   });
 
   /**
@@ -42,8 +53,13 @@ export function AuthScreen() {
    * (docs/PASSKEYS.md §10). Do not move this behind a confirmation step.
    */
   const passkeyMutation = useMutation({
-    mutationFn: loginWithPasskey,
-    onSuccess: (user) => qc.setQueryData(['me'], user),
+    // loginWithPasskey() still runs synchronously inside the click: an async
+    // function's body runs up to its first await before returning.
+    mutationFn: async () => {
+      await loginWithPasskey();
+      return signedInMe();
+    },
+    onSuccess: (me) => qc.setQueryData(['me'], me),
   });
 
   const err = mutation.error ?? passkeyMutation.error;
