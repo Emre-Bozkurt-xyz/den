@@ -130,6 +130,9 @@ for phones. GTCRN covers the same need at 1/40th the size. Revisit with a self-b
 
 - `CallProvider` mounts above both the mobile and desktop trees (`App.tsx`), so a call survives
   navigation and breakpoint flips. Full-screen call view ⇄ minimized bar ("tap to return").
+- Camera tiles fill by cropping only when that trims the sides or at most a quarter of the
+  frame's height; otherwise they letterbox (`lib/call/fit.ts`). A phone's portrait video on a
+  landscape desktop was being cropped to a strip and magnified ~2.7× (owner report 2026-12-03).
 - Layouts: 1:1 = remote full-bleed + self tile; group = auto grid, active-speaker ring;
   connection-quality bars; reconnecting banner; "tap to enable audio" when autoplay is blocked.
 - Screen wake lock while in a call (re-acquired on visibility); Media Session
