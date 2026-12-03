@@ -63,6 +63,9 @@ class MainActivity : ComponentActivity() {
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* optional; the call works without it */ }
 
+    private val needsNotificationPermission
+        get() = Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS)
+
     private val fileLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val data = result.data
@@ -177,13 +180,27 @@ class MainActivity : ComponentActivity() {
         inCall = true
         callTitle = title
         callVideo = video
-        if (Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS)) {
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
         // The page stays a high-priority renderer even while not visible.
         web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
-        if (changed) serviceRunning = CallService.start(this, title, video) || serviceRunning
+        if (changed) startCallService()
+        // Ask for notifications now only if the mic is already allowed; else
+        // it rides along with the mic prompt (two prompts at once collide).
+        if (needsNotificationPermission && granted(Manifest.permission.RECORD_AUDIO) && pendingPermission == null) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
         updatePictureInPicture()
+    }
+
+    /**
+     * `call.active` arrives as the page starts joining, BEFORE its getUserMedia
+     * asks for the mic. Android 14+ refuses a microphone foreground service
+     * without RECORD_AUDIO, so wait for it: finishPermissionRequest() calls
+     * this again once the user has answered (and again when the camera is
+     * allowed, to add the camera type).
+     */
+    private fun startCallService() {
+        if (!inCall || !granted(Manifest.permission.RECORD_AUDIO)) return
+        serviceRunning = CallService.start(this, callTitle, callVideo)
     }
 
     private fun onCallEnded() {
@@ -240,6 +257,7 @@ class MainActivity : ComponentActivity() {
         pendingPermission = null
         val ok = req.resources.filter { r -> androidPermissionFor(r)?.let(::granted) == true }
         if (ok.isEmpty()) req.deny() else req.grant(ok.toTypedArray())
+        startCallService()
     }
 
     private inner class DenChromeClient : WebChromeClient() {
@@ -256,8 +274,14 @@ class MainActivity : ComponentActivity() {
             }
             pendingPermission?.deny()
             pendingPermission = request
-            val missing = wanted.filterNot(::granted)
-            if (missing.isEmpty()) finishPermissionRequest() else permissionLauncher.launch(missing.toTypedArray())
+            val missing = wanted.filterNot(::granted).toMutableList()
+            if (missing.isEmpty()) {
+                finishPermissionRequest()
+                return
+            }
+            // One system prompt for everything a call needs.
+            if (needsNotificationPermission) missing += Manifest.permission.POST_NOTIFICATIONS
+            permissionLauncher.launch(missing.toTypedArray())
         }
 
         override fun onPermissionRequestCanceled(request: PermissionRequest) {
