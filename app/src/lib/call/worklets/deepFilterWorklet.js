@@ -16,17 +16,26 @@
  */
 
 const WORKLET_QUANTUM = 128;
-const FADE_IN_SAMPLES = 1152; // 24 ms @ 48 kHz
+const FADE_IN_SAMPLES = 1440; // 30 ms @ 48 kHz
 const OVERLOAD_WINDOW_FRAMES = 100; // 1.0 s of 10 ms frames
-const OVERLOAD_BUDGET_MS = 8.5; // >85% of a 10 ms frame budget = risk of crackle
+// One 480-sample frame runs inside a single 128-sample (2.67 ms) render quantum.
+// With latencyHint:'balanced' (~15-20 ms hardware buffer), <5.5 ms per 10 ms frame
+// stays glitch-free; sustained >5.5 ms risks dropouts -> step down to RNNoise.
+const OVERLOAD_BUDGET_MS = 5.5;
 const OVERLOAD_STRIKES = 3; // 3 consecutive overloaded seconds -> report
 // DeepFilterNet3's compiled libDF has an internal silence/LSNR cliff around
-// -39 dBFS. With browser pre-AGC turned off, relaxed speech on typical laptop
-// mics sits around -38 to -46 dBFS. A unity-compensated +12 dB (4x) pre-gain
-// shifts that cliff down to ~-51 dBFS so soft speech passes cleanly with ~0 dB
-// loss while preserving the true level difference for downstream voice isolation.
-const DEFAULT_PRE_GAIN = 4.0;
-const MIN_PRE_GAIN = 1.0;
+// -39 dBFS. A FIXED (never dynamically modulated!) +8 dB (2.5x) pre-gain with
+// symmetric 0.4x de-gain shifts that cliff down to ~-47 dBFS without ever
+// corrupting DF3's 50%-overlapping STFT window reconstruction.
+const FIXED_PRE_GAIN = 2.5;
+const FIXED_POST_GAIN = 1 / FIXED_PRE_GAIN;
+
+function softClipPre(x) {
+  const a = x < 0 ? -x : x;
+  if (a <= 0.9) return x;
+  const shaped = 0.9 + 0.08 * Math.tanh((a - 0.9) / 0.08);
+  return x < 0 ? -shaped : shaped;
+}
 
 function fallbackDecodeUtf8(bytes) {
   let out = '';
@@ -157,7 +166,6 @@ class DenDeepFilterProcessor extends AudioWorkletProcessor {
     this.bypass = false;
     this.primed = false;
     this.fadeSample = 0;
-    this.preGain = DEFAULT_PRE_GAIN;
 
     this.perfFrames = 0;
     this.perfTotalMs = 0;
@@ -169,10 +177,12 @@ class DenDeepFilterProcessor extends AudioWorkletProcessor {
         throw new Error(`DeepFilterNet3 requires 48000 Hz (got ${sampleRate})`);
       }
       const df = instantiateDf(opts.wasmModule);
-      const attenLim = typeof opts.attenuationLimit === 'number' ? opts.attenuationLimit : 100;
+      // 30 dB attenuation limit removes ~97% of background noise while keeping
+      // vocal harmonics and room air natural (100 dB brick-walls into metallic/robotic audio).
+      const attenLim = typeof opts.attenuationLimit === 'number' ? opts.attenuationLimit : 30;
       const handle = df.createDefault(attenLim);
       if (!handle) throw new Error('df_create_default returned null handle');
-      const postFilterBeta = typeof opts.postFilterBeta === 'number' ? opts.postFilterBeta : 0.02;
+      const postFilterBeta = typeof opts.postFilterBeta === 'number' ? opts.postFilterBeta : 0;
       if (postFilterBeta > 0) df.setPostFilterBeta(handle, postFilterBeta);
 
       const frameLength = df.getFrameLength(handle);
@@ -183,6 +193,9 @@ class DenDeepFilterProcessor extends AudioWorkletProcessor {
       this.inRing = new Float32Array(this.ringSize);
       this.outRing = new Float32Array(this.ringSize);
       this.frameBuf = new Float32Array(frameLength);
+      // Pre-seed 1 render quantum (128 samples) of silence in outRing so the
+      // 480-vs-128 rhythm NEVER underruns once the first processed frame arrives.
+      this.outWrite = WORKLET_QUANTUM;
       this.ready = true;
       this.port.postMessage({ type: 'ready', frameLength });
     } catch (err) {
@@ -249,27 +262,9 @@ class DenDeepFilterProcessor extends AudioWorkletProcessor {
 
     const hasPerf = typeof performance !== 'undefined' && typeof performance.now === 'function';
     while (this.available(this.inWrite, this.inRead) >= this.frameLength) {
-      let framePeak = 0;
       for (let i = 0; i < this.frameLength; i++) {
-        const s = this.inRing[this.inRead];
-        this.frameBuf[i] = s;
-        const a = s < 0 ? -s : s;
-        if (a > framePeak) framePeak = a;
+        this.frameBuf[i] = softClipPre(this.inRing[this.inRead] * FIXED_PRE_GAIN);
         this.inRead = (this.inRead + 1) % ring;
-      }
-
-      // Safety trim: if a hot studio mic would exceed 0.95 after preGain,
-      // duck preGain so DeepFilterNet3 never clips, then smoothly recover (~300 ms).
-      const needed = framePeak > 1e-4 ? 0.95 / framePeak : DEFAULT_PRE_GAIN;
-      if (needed < this.preGain) {
-        this.preGain = Math.max(MIN_PRE_GAIN, needed);
-      } else if (this.preGain < DEFAULT_PRE_GAIN) {
-        this.preGain += 0.05 * (DEFAULT_PRE_GAIN - this.preGain);
-      }
-      const gain = this.preGain;
-      const invGain = 1 / gain;
-      for (let i = 0; i < this.frameLength; i++) {
-        this.frameBuf[i] *= gain;
       }
 
       const t0 = hasPerf ? performance.now() : 0;
@@ -294,7 +289,7 @@ class DenDeepFilterProcessor extends AudioWorkletProcessor {
       }
 
       for (let i = 0; i < processed.length; i++) {
-        this.outRing[this.outWrite] = processed[i] * invGain;
+        this.outRing[this.outWrite] = processed[i] * FIXED_POST_GAIN;
         this.outWrite = (this.outWrite + 1) % ring;
       }
       if (!this.primed) this.primed = true;

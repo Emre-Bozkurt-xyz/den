@@ -351,9 +351,9 @@ export class DenAudioProcessor implements TrackProcessor<Track.Kind.Audio, Audio
         channelCountMode: 'explicit',
         processorOptions: {
           wasmModule: prepared.wasmModule,
-          attenuationLimit: 100,
-          // Keep DeepFilterNet3's clean natural default (no extra post-filter
-          // over-suppression on soft/relaxed speech).
+          // 30 dB removes ~97% of background noise while keeping voice natural
+          // and warm (100 dB brick-walls into metallic/robotic vocoder artifacts).
+          attenuationLimit: 30,
           postFilterBeta: 0,
         },
       });
@@ -395,7 +395,7 @@ export class DenAudioProcessor implements TrackProcessor<Track.Kind.Audio, Audio
       gateEnabled: cfg.gate !== null,
       gateThresholdDb: cfg.gate?.thresholdDb ?? -50,
       autoGain: cfg.autoGain,
-      presenceDb: cfg.autoGain ? 2.0 : 0,
+      presenceDb: 0,
     });
   }
 
@@ -403,7 +403,9 @@ export class DenAudioProcessor implements TrackProcessor<Track.Kind.Audio, Audio
     if (!processingSupported()) throw new Error('AudioWorklet unavailable');
     const cfg = this.config;
 
-    const ctx = new AudioContext({ sampleRate: AUDIO_SAMPLE_RATE, latencyHint: 'interactive' });
+    // 'balanced' (~15-20 ms hardware buffer) absorbs the 1-in-4 quantum CPU
+    // burst of 480-sample neural frames without micro-underruns during calls.
+    const ctx = new AudioContext({ sampleRate: AUDIO_SAMPLE_RATE, latencyHint: 'balanced' });
     this.ctx = ctx;
     this.loadedModules.clear();
 
@@ -459,7 +461,7 @@ export class DenAudioProcessor implements TrackProcessor<Track.Kind.Audio, Audio
         gateEnabled: cfg.gate !== null,
         gateThresholdDb: cfg.gate?.thresholdDb ?? -50,
         autoGain: cfg.autoGain,
-        presenceDb: cfg.autoGain ? 2.0 : 0,
+        presenceDb: 0,
       },
     });
     await waitForWorkletReady(voiceDsp, 'VoiceDSP');

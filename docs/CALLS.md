@@ -117,7 +117,7 @@ by Den itself (invariant 10 — no CDN):
 | Original sound | nothing; AGC/NS off, 96 kbps Opus | for music; echo cancel toggle (headphones) |
 | Standard | browser NS + AGC | lightest on battery; final fallback |
 | High | RNNoise (48 kHz, ~155 KB via `@sapphi-red/web-noise-suppressor`) | default on phones; automatic step-down target |
-| Max | DeepFilterNet 3 (48 kHz fullband, WASM SIMD via `@lofcz/deepfilternet-web`, unity-compensated `+12 dB` pre-gain) | default on desktop; Zoom-grade noise & chatter removal (~12.7 MB compressed, lazy-loaded once, immutable cached) |
+| Max | DeepFilterNet 3 (48 kHz fullband, WASM SIMD via `@lofcz/deepfilternet-web`, `attenLim=30 dB`, fixed `+8 dB` unity-compensated pre-gain) | default on desktop; Zoom-grade noise & chatter removal (~12.7 MB compressed, lazy-loaded once, immutable cached) |
 
 Plus: **voice isolation** (on by default in High/Max — tracks close-mic speaking loudness and
 smoothly gates quieter distant voices like a roommate talking, with 15 ms lookahead so starting

@@ -151,15 +151,15 @@ describe('voiceDspWorklet', () => {
     const relaxedTailDb = toDb(rms(relaxedOut.subarray(Math.round(SAMPLE_RATE * 0.1))));
     assert.ok(relaxedTailDb > -38, `expected relaxed speech (-34 dBFS) to pass cleanly, got ${relaxedTailDb.toFixed(1)} dBFS`);
 
-    // 3. User pauses for 1.0s (past 300 ms hold + 220 ms release so gate closes cleanly).
-    const pause = new Float32Array(Math.round(SAMPLE_RATE * 1.0));
+    // 3. User pauses for 1.5s (past 350 ms hold + 280 ms release so expander settles).
+    const pause = new Float32Array(Math.round(SAMPLE_RATE * 1.5));
     runBlocks(proc, pause);
 
     // 4. Roommate talks across the room (-46 dBFS, 28 dB quieter than user) for 0.6s.
     const roommate = makeVoiceSignal(Math.round(SAMPLE_RATE * 0.6), -46);
     const roommateOut = runBlocks(proc, roommate);
     const roommateDb = toDb(rms(roommateOut));
-    assert.ok(roommateDb < -65, `expected distant roommate (-46 dBFS) to be suppressed below -65 dBFS, got ${roommateDb.toFixed(1)} dBFS`);
+    assert.ok(roommateDb < -70, `expected distant roommate (-46 dBFS) to be suppressed below -70 dBFS, got ${roommateDb.toFixed(1)} dBFS`);
   });
 
   test('15 ms lookahead opens gate BEFORE speech onset arrives (no clipped first syllables)', () => {
@@ -189,11 +189,11 @@ describe('voiceDspWorklet', () => {
     const quietOut = runBlocks(proc, quietRoom);
     assert.ok(toDb(rms(quietOut)) < -70, 'quiet background must stay gated and unboosted');
 
-    // Quiet close-mic speaker at -28 dBFS for 1.5s -> AGC lifts smoothly toward -18 dBFS.
-    const quietVoice = makeVoiceSignal(Math.round(SAMPLE_RATE * 1.5), -28);
+    // Quiet close-mic speaker at -28 dBFS for 2.0s -> AGC lifts smoothly toward -20 dBFS.
+    const quietVoice = makeVoiceSignal(Math.round(SAMPLE_RATE * 2.0), -28);
     const leveledOut = runBlocks(proc, quietVoice);
-    const tailDb = toDb(rms(leveledOut.subarray(Math.round(SAMPLE_RATE * 1.0))));
-    assert.ok(tailDb > -23 && tailDb < -14, `expected quiet speech (-28 dBFS) leveled near -18 dBFS, got ${tailDb.toFixed(1)} dBFS`);
+    const tailDb = toDb(rms(leveledOut.subarray(Math.round(SAMPLE_RATE * 1.4))));
+    assert.ok(tailDb > -24 && tailDb < -17, `expected quiet speech (-28 dBFS) leveled near -20 dBFS, got ${tailDb.toFixed(1)} dBFS`);
   });
 
   test('soft peak limiter caps hot transients below 0.92 (no digital clipping)', () => {
@@ -232,31 +232,38 @@ describe('deepFilterWorklet (real 48 kHz DeepFilterNet3 WASM)', () => {
   const { name, Ctor } = loadWorkletClass(path.join(workletsDir, 'deepFilterWorklet.js'));
   const resolvedWasmPath = createRequire(import.meta.url).resolve('@lofcz/deepfilternet-web/df_bg.wasm');
 
-  test('loads DeepFilterNet3 WASM, strips noise, preserves speech, fades in smoothly, and frees on destroy', () => {
+  test('loads DeepFilterNet3 WASM, strips noise, preserves speech, zero ring underruns, and frees on destroy', () => {
     assert.equal(name, 'den-deepfilter-processor');
     const wasmModule = new WebAssembly.Module(fs.readFileSync(resolvedWasmPath));
     const proc = new Ctor({
-      processorOptions: { wasmModule, attenuationLimit: 100, postFilterBeta: 0.02 },
+      processorOptions: { wasmModule, attenuationLimit: 30, postFilterBeta: 0 },
     });
 
     assert.deepEqual(proc.port.messages[0], { type: 'ready', frameLength: 480 });
 
-    // 1. Feed white noise -> DeepFilterNet3 should deeply attenuate it.
+    // 1. Feed white noise -> 30 dB attenuation limit should drop it >=24 dB cleanly.
     const noise = new Float32Array(SAMPLE_RATE); // 1 second
     let seed = 1234567;
     for (let i = 0; i < noise.length; i++) {
       seed = (seed * 16807) % 2147483647;
       noise[i] = ((seed / 2147483647) * 2 - 1) * 0.06;
     }
+    const noiseInDb = toDb(rms(noise));
     const noiseOut = runBlocks(proc, noise);
     const noiseTailDb = toDb(rms(noiseOut.subarray(Math.round(SAMPLE_RATE * 0.5))));
-    assert.ok(noiseTailDb < -60, `expected DeepFilterNet3 to suppress white noise below -60 dBFS, got ${noiseTailDb.toFixed(1)} dBFS`);
+    assert.ok(
+      noiseInDb - noiseTailDb >= 24,
+      `expected DeepFilterNet3 (attenLim=30) to cut white noise by >=24 dB, got ${(noiseInDb - noiseTailDb).toFixed(1)} dB`,
+    );
 
-    // 2. Feed normal modulated vocal speech -> preserved cleanly.
+    // 2. Feed normal modulated vocal speech -> preserved cleanly with zero zero-block underruns.
     const speech = makeVoiceSignal(Math.round(SAMPLE_RATE * 0.8), -18);
     const speechOut = runBlocks(proc, speech);
     const speechTailDb = toDb(rms(speechOut.subarray(Math.round(SAMPLE_RATE * 0.3))));
-    assert.ok(speechTailDb > -25, `expected DeepFilterNet3 to preserve normal speech, got ${speechTailDb.toFixed(1)} dBFS`);
+    assert.ok(speechTailDb > -23, `expected DeepFilterNet3 to preserve normal speech, got ${speechTailDb.toFixed(1)} dBFS`);
+    for (let off = Math.round(SAMPLE_RATE * 0.1); off + QUANTUM <= speechOut.length; off += QUANTUM) {
+      assert.ok(rms(speechOut.subarray(off, off + QUANTUM)) > 1e-4, `unexpected silent underrun block at sample ${off}`);
+    }
 
     // 3. Destroy frees WASM state and stops processing.
     proc.port.sendToWorklet({ type: 'destroy' });
@@ -264,15 +271,15 @@ describe('deepFilterWorklet (real 48 kHz DeepFilterNet3 WASM)', () => {
     assert.equal(alive, false);
   });
 
-  test('unity-compensated pre-gain keeps relaxed/soft mic speech (-44 dBFS) above DF3 cutoff', () => {
+  test('constant +8 dB pre-gain keeps relaxed mic speech (-42 dBFS) cleanly above DF3 cutoff', () => {
     const wasmModule = new WebAssembly.Module(fs.readFileSync(resolvedWasmPath));
     const proc = new Ctor({
-      processorOptions: { wasmModule, attenuationLimit: 100, postFilterBeta: 0 },
+      processorOptions: { wasmModule, attenuationLimit: 30, postFilterBeta: 0 },
     });
-    const softSpeech = makeVoiceSignal(Math.round(SAMPLE_RATE * 0.8), -44);
+    const softSpeech = makeVoiceSignal(Math.round(SAMPLE_RATE * 0.8), -42);
     const softOut = runBlocks(proc, softSpeech);
     const softTailDb = toDb(rms(softOut.subarray(Math.round(SAMPLE_RATE * 0.3))));
-    assert.ok(softTailDb > -48, `expected soft speech (-44 dBFS) to survive DF3 with ~0 dB loss, got ${softTailDb.toFixed(1)} dBFS`);
+    assert.ok(softTailDb > -48, `expected soft speech (-42 dBFS) to survive DF3 above cutoff, got ${softTailDb.toFixed(1)} dBFS`);
     proc.port.sendToWorklet({ type: 'destroy' });
   });
 });

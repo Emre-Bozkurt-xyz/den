@@ -112,7 +112,9 @@ class DenVoiceDspProcessor extends AudioWorkletProcessor {
     this.gateEnabled = opts.gateEnabled === true;
     this.gateThresholdDb = typeof opts.gateThresholdDb === 'number' ? clamp(opts.gateThresholdDb, -80, -20) : -50;
     this.autoGain = opts.autoGain !== false;
-    this.presenceDb = typeof opts.presenceDb === 'number' ? clamp(opts.presenceDb, -6, 6) : 2.0;
+    // Flat by default (0 dB): boosting 3.2 kHz on top of neural denoising
+    // accentuates metallic/sibilant artifacts and makes calls fatiguing.
+    this.presenceDb = typeof opts.presenceDb === 'number' ? clamp(opts.presenceDb, -6, 6) : 0;
 
     // 15 ms lookahead delay line (720 samples @ 48 kHz).
     this.lookaheadLen = Math.max(1, Math.round(fs * 0.015));
@@ -145,19 +147,19 @@ class DenVoiceDspProcessor extends AudioWorkletProcessor {
     this.noiseUpAlpha = 1 - Math.exp(-quantumSec / 4.0);
     this.noiseDownAlpha = 1 - Math.exp(-quantumSec / 0.25);
 
-    // Smooth gate state machine.
+    // Smooth gate / downward expander state machine.
     this.gateOpen = false;
     this.holdRemaining = 0;
-    this.holdSamples = Math.round(fs * 0.30); // 300 ms hold carries smoothly between words
+    this.holdSamples = Math.round(fs * 0.35); // 350 ms hold carries naturally between words
     this.gateGain = 0;
-    this.gateAttackAlpha = 1 - Math.exp(-1 / (fs * 0.004)); // 4 ms clickless attack (inside 15 ms lookahead!)
-    this.gateReleaseAlpha = 1 - Math.exp(-1 / (fs * 0.22)); // 220 ms natural release
+    this.gateAttackAlpha = 1 - Math.exp(-1 / (fs * 0.006)); // 6 ms silky attack (inside 15 ms lookahead)
+    this.gateReleaseAlpha = 1 - Math.exp(-1 / (fs * 0.28)); // 280 ms smooth natural decay
 
-    // Speech-only post-gate leveler (gentle AGC).
+    // Gentle speech-only post-gate leveler (natural broadcast warmth, no pumping).
     this.agcGain = 1.0;
-    this.agcTargetRms = Math.pow(10, -18 / 20); // -18 dBFS target speech RMS
-    this.agcAttackAlpha = 1 - Math.exp(-quantumSec / 0.12); // pull down loud peaks smoothly
-    this.agcReleaseAlpha = 1 - Math.exp(-quantumSec / 0.45); // lift quiet speech gently
+    this.agcTargetRms = Math.pow(10, -20 / 20); // -20 dBFS comfortable speech RMS
+    this.agcAttackAlpha = 1 - Math.exp(-quantumSec / 0.25); // smooth pull-down
+    this.agcReleaseAlpha = 1 - Math.exp(-quantumSec / 0.80); // gentle lift
 
     // Throttled meter telemetry (~15 Hz).
     this.meterCounter = 0;
@@ -273,10 +275,10 @@ class DenVoiceDspProcessor extends AudioWorkletProcessor {
       }
     }
 
-    // 4. Speech-only leveler (ONLY updates while primary speech is confirmed open!).
+    // 4. Gentle speech-only leveler (ONLY updates while primary speech is confirmed open!).
     if (this.autoGain) {
       if (activelySpeaking && rawDb > -50) {
-        const desired = clamp(this.agcTargetRms / Math.max(rawRms, 1e-4), 0.5, 6.0);
+        const desired = clamp(this.agcTargetRms / Math.max(rawRms, 1e-4), 0.6, 3.5);
         const alpha = desired < this.agcGain ? this.agcAttackAlpha : this.agcReleaseAlpha;
         this.agcGain += alpha * (desired - this.agcGain);
       }
@@ -285,8 +287,12 @@ class DenVoiceDspProcessor extends AudioWorkletProcessor {
       this.agcGain += this.agcAttackAlpha * (1.0 - this.agcGain);
     }
 
-    // 5. Per-sample lookahead delay, smooth gate gain, AGC, presence EQ, and soft limiter.
-    const targetGate = gating ? (this.gateOpen ? 1.0 : 0.0) : 1.0;
+    // 5. Per-sample lookahead delay, smooth gate/expander gain, AGC, optional EQ, and soft limiter.
+    // Auto voice isolation uses a smooth -32 dB downward floor (0.025) so pauses
+    // never slam into jarring digital vacuum silence while distant roommates are
+    // still pushed below -70 dBFS; manual voice gate closes all the way to 0.
+    const closedGain = this.gateEnabled ? 0.0 : 0.025;
+    const targetGate = gating ? (this.gateOpen ? 1.0 : closedGain) : 1.0;
     const gateAlpha = targetGate > this.gateGain ? this.gateAttackAlpha : this.gateReleaseAlpha;
     const agcGain = this.agcGain;
     const useEq = this.autoGain && Math.abs(this.presenceDb) >= 0.05;
@@ -298,7 +304,7 @@ class DenVoiceDspProcessor extends AudioWorkletProcessor {
       this.delayIdx++;
       if (this.delayIdx >= this.lookaheadLen) this.delayIdx = 0;
 
-      // Smooth exponential gate gain (zero hard steps).
+      // Smooth exponential gate/expander gain (zero hard steps).
       this.gateGain += gateAlpha * (targetGate - this.gateGain);
       const g = this.gateGain < 1e-4 && targetGate === 0 ? 0 : this.gateGain;
 
