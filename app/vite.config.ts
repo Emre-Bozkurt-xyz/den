@@ -17,6 +17,12 @@ export default defineConfig({
       strategies: 'injectManifest',
       srcDir: 'src',
       filename: 'sw.ts',
+      // WASM noise models (DeepFilterNet3 is ~12.7 MB gzipped) are fetched lazily
+      // on demand and cached permanently by Caddy's immutable `/assets/*` header —
+      // never precache them into the app-shell SW manifest.
+      injectManifest: {
+        globIgnores: ['**/*.wasm'],
+      },
       registerType: 'prompt',
       injectRegister: null, // we register the SW ourselves in main.tsx
       devOptions: { enabled: true, type: 'module' },

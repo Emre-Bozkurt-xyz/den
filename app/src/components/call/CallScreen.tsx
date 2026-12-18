@@ -258,7 +258,14 @@ export function CallScreen({ snap, chat, me, title }: { snap: CallSnapshot; chat
                 <X size={18} />
               </button>
             </div>
-            <CallSettingsPanel liveMicTrack={liveMic} activeMode={snap.activeNoiseMode} notice={snap.noiseNotice} inCall />
+            <CallSettingsPanel
+              liveMicTrack={liveMic}
+              subscribeLiveMeter={callController.subscribeMicMeter}
+              hasLiveProcessor={callController.hasActiveProcessor()}
+              activeMode={snap.activeNoiseMode}
+              notice={snap.noiseNotice}
+              inCall
+            />
           </div>
         </div>
       )}

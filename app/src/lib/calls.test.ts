@@ -83,19 +83,22 @@ describe('parseCallSettings', () => {
   test('garbage falls back to defaults', () => {
     const s = parseCallSettings('{not json');
     assert.ok(['high', 'max'].includes(s.noiseMode));
+    assert.equal(s.voiceIsolation, true);
     assert.equal(s.gateThresholdDb, -50);
   });
   test('whitelists keys and clamps values', () => {
-    const s = parseCallSettings(JSON.stringify({ noiseMode: 'turbo', gateThresholdDb: 999, pushToTalk: true, evil: 1 }));
+    const s = parseCallSettings(JSON.stringify({ noiseMode: 'turbo', voiceIsolation: 'yes', gateThresholdDb: 999, pushToTalk: true, evil: 1 }));
     assert.notEqual(s.noiseMode, 'turbo');
+    assert.equal(s.voiceIsolation, true);
     assert.equal(s.gateThresholdDb, -20);
     assert.equal(s.pushToTalk, true);
     assert.equal('evil' in s, false);
   });
   test('keeps valid stored values', () => {
-    const s = parseCallSettings(JSON.stringify({ noiseMode: 'off', echoCancellation: false, audioInputId: 'mic-1' }));
+    const s = parseCallSettings(JSON.stringify({ noiseMode: 'off', echoCancellation: false, voiceIsolation: false, audioInputId: 'mic-1' }));
     assert.equal(s.noiseMode, 'off');
     assert.equal(s.echoCancellation, false);
+    assert.equal(s.voiceIsolation, false);
     assert.equal(s.audioInputId, 'mic-1');
   });
 });

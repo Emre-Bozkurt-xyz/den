@@ -1,12 +1,13 @@
 /**
  * Call audio/video settings (docs/CALLS.md §5) — the same panel in the
  * in-call sheet and in Settings → Calls. Changes apply live: the call
- * controller watches the settings store and republishes the mic.
+ * controller watches the settings store and updates the mic in place (or
+ * smoothly swaps when capture constraints change).
  *
  * The mic test runs the REAL pipeline (same capture constraints, same
  * DenAudioProcessor) so what you hear in "Hear yourself" is what the call
- * sends — the honest way to compare Standard / High / Max on your own
- * keyboard.
+ * sends — the honest way to compare Standard / High / Max and Voice isolation
+ * on your own mic.
  *
  * Main-bundle safe: imports `lib/call/noise` (types-only from livekit-client)
  * and the settings store, never the controller.
@@ -19,9 +20,18 @@ import {
   keyLabel,
   updateCallSettings,
   useCallSettings,
+  type CallSettings,
   type NoiseMode,
 } from '../../lib/call/settings';
-import { DenAudioProcessor, meterTrack, processingSupported } from '../../lib/call/noise';
+import {
+  AUDIO_SAMPLE_RATE,
+  DenAudioProcessor,
+  deepFilterSupported,
+  meterTrack,
+  processingSupported,
+  type MeterSample,
+  type SuppressorKind,
+} from '../../lib/call/noise';
 
 function useDevices(): MediaDeviceInfo[] {
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
@@ -39,8 +49,23 @@ function useDevices(): MediaDeviceInfo[] {
 const supportsSinkId = typeof HTMLMediaElement !== 'undefined' && 'setSinkId' in HTMLMediaElement.prototype;
 const finePointer = typeof window !== 'undefined' && window.matchMedia?.('(pointer: fine)').matches === true;
 
-function suppressorOf(mode: NoiseMode) {
-  return mode === 'high' ? ('rnnoise' as const) : mode === 'max' ? ('gtcrn' as const) : null;
+function suppressorOf(mode: NoiseMode): SuppressorKind | null {
+  if (mode === 'high') return 'rnnoise';
+  if (mode === 'max') return deepFilterSupported() ? 'deepfilter' : 'rnnoise';
+  return null;
+}
+
+function testCaptureKey(cfg: CallSettings): string {
+  const ml = suppressorOf(cfg.noiseMode) !== null && processingSupported();
+  const original = cfg.noiseMode === 'off';
+  const wantsProc = (ml || cfg.gateEnabled) && processingSupported();
+  return JSON.stringify([
+    cfg.audioInputId ?? '',
+    original ? cfg.echoCancellation : true,
+    !ml && !original,
+    !ml && !original,
+    wantsProc,
+  ]);
 }
 
 function DeviceSelect({
@@ -89,10 +114,20 @@ function Toggle({ checked, onChange, label, detail }: { checked: boolean; onChan
   );
 }
 
-/** Level bar with the gate threshold marked on it. */
-function LevelMeter({ level, thresholdDb, showThreshold }: { level: number; thresholdDb: number; showThreshold: boolean }) {
+/** Level bar with the active gate/voice-isolation threshold marked on it. */
+function LevelMeter({
+  level,
+  thresholdDb,
+  showThreshold,
+  gateOpen,
+}: {
+  level: number;
+  thresholdDb: number;
+  showThreshold: boolean;
+  gateOpen: boolean;
+}) {
   const thresholdPos = Math.min(1, Math.max(0, (thresholdDb + 80) / 60));
-  const open = level >= thresholdPos;
+  const open = showThreshold ? gateOpen : true;
   return (
     <div className="relative h-2.5 w-full overflow-hidden rounded-pill bg-surface-sunken" aria-hidden>
       <div
@@ -106,12 +141,18 @@ function LevelMeter({ level, thresholdDb, showThreshold }: { level: number; thre
 
 export function CallSettingsPanel({
   liveMicTrack,
+  subscribeLiveMeter,
+  hasLiveProcessor,
   activeMode,
   notice,
   inCall,
 }: {
   /** In a call: the live mic, metered instead of opening a test stream. */
   liveMicTrack?: MediaStreamTrack | null;
+  /** In a call with DenAudioProcessor active: subscribe to live DSP telemetry. */
+  subscribeLiveMeter?: (cb: (sample: MeterSample) => void) => () => void;
+  /** Whether the active call currently routes through DenAudioProcessor. */
+  hasLiveProcessor?: boolean;
   /** What the call is actually running (after any fallback). */
   activeMode?: NoiseMode | null;
   notice?: string | null;
@@ -119,23 +160,47 @@ export function CallSettingsPanel({
 }) {
   const s = useCallSettings();
   const devices = useDevices();
-  const [level, setLevel] = useState(0);
+  const [meter, setMeter] = useState<MeterSample>({
+    level: 0,
+    dbfs: -100,
+    thresholdDb: s.gateThresholdDb,
+    gateOpen: true,
+    gating: false,
+  });
   const [testing, setTesting] = useState(false);
   const [loopback, setLoopback] = useState(false);
   const [testError, setTestError] = useState<string | null>(null);
   const [capturingKey, setCapturingKey] = useState(false);
   const audioRef = useRef<HTMLAudioElement>(null);
+  const testProcRef = useRef<DenAudioProcessor | null>(null);
+  const testOutRef = useRef<MediaStreamTrack | null>(null);
+  const testCaptureSig = testCaptureKey(s);
 
-  // In a call: meter the live mic.
+  // In a call: prefer direct telemetry from DenAudioProcessor (zero extra AudioContext,
+  // includes live adaptive Voice Isolation threshold); fall back to meterTrack for Standard/Off.
   useEffect(() => {
+    if (!inCall) return;
+    if (hasLiveProcessor && subscribeLiveMeter) {
+      return subscribeLiveMeter((sample) => setMeter(sample));
+    }
     if (!liveMicTrack) return;
-    return meterTrack(liveMicTrack, (l) => setLevel(l));
-  }, [liveMicTrack]);
+    return meterTrack(liveMicTrack, (level, dbfs) =>
+      setMeter((prev) => ({
+        ...prev,
+        level,
+        dbfs,
+        thresholdDb: getCallSettings().gateThresholdDb,
+        gateOpen: !getCallSettings().gateEnabled || dbfs >= getCallSettings().gateThresholdDb,
+        gating: getCallSettings().gateEnabled,
+      })),
+    );
+  }, [inCall, hasLiveProcessor, subscribeLiveMeter, liveMicTrack]);
 
-  // Mic test (outside a call): rebuild whenever anything that shapes the
-  // signal changes, so the meter and loopback always reflect the settings.
+  // Mic test (outside a call): only reopen getUserMedia when capture constraints
+  // actually change (`testCaptureSig`). Mode switches between High ↔ Max and
+  // Voice isolation / gate slider tweaks reconfigure the live processor in place!
   useEffect(() => {
-    if (!testing || liveMicTrack) return;
+    if (!testing || inCall) return;
     let cancelled = false;
     let stream: MediaStream | null = null;
     let proc: DenAudioProcessor | null = null;
@@ -145,46 +210,116 @@ export function CallSettingsPanel({
     void (async () => {
       try {
         const ml = suppressorOf(cfg.noiseMode);
+        const original = cfg.noiseMode === 'off';
+        const wantsMl = ml !== null && processingSupported();
         stream = await navigator.mediaDevices.getUserMedia({
           audio: {
             deviceId: cfg.audioInputId ? { exact: cfg.audioInputId } : undefined,
             channelCount: 1,
-            echoCancellation: cfg.noiseMode === 'off' ? cfg.echoCancellation : true,
-            noiseSuppression: cfg.noiseMode === 'standard',
-            autoGainControl: cfg.noiseMode !== 'off',
+            sampleRate: AUDIO_SAMPLE_RATE,
+            echoCancellation: original ? cfg.echoCancellation : true,
+            noiseSuppression: !wantsMl && !original,
+            autoGainControl: !wantsMl && !original,
           },
         });
-        if (cancelled) return;
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
         let out = stream.getAudioTracks()[0]!;
         const gate = cfg.gateEnabled ? { thresholdDb: cfg.gateThresholdDb } : null;
-        if ((ml || gate) && processingSupported()) {
-          proc = new DenAudioProcessor({ suppressor: ml, gate });
+        if ((wantsMl || gate) && processingSupported()) {
+          proc = new DenAudioProcessor({
+            suppressor: wantsMl ? ml : null,
+            voiceIsolation: wantsMl && cfg.voiceIsolation,
+            gate,
+            autoGain: wantsMl,
+            onMeter: (sample) => {
+              if (!cancelled) setMeter(sample);
+            },
+          });
           try {
             out = await proc.process(out);
+            if (!cancelled) testProcRef.current = proc;
           } catch {
+            proc = null;
             setTestError("This device couldn't run the selected noise filter — calls would fall back to Standard.");
           }
         }
-        if (cancelled) return;
-        stopMeter = meterTrack(out, (l) => setLevel(l));
+        if (cancelled) {
+          void proc?.destroy();
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        testOutRef.current = out;
+        if (!proc) {
+          stopMeter = meterTrack(out, (level, dbfs) =>
+            setMeter((prev) => ({
+              ...prev,
+              level,
+              dbfs,
+              thresholdDb: getCallSettings().gateThresholdDb,
+              gateOpen: true,
+              gating: false,
+            })),
+          );
+        }
         if (audioEl) {
           audioEl.srcObject = loopback ? new MediaStream([out]) : null;
           if (loopback) void audioEl.play().catch(() => undefined);
         }
       } catch (err) {
-        setTestError(err instanceof Error && err.name === 'NotAllowedError' ? 'Microphone access was blocked.' : 'Could not open the microphone.');
-        setTesting(false);
+        if (!cancelled) {
+          setTestError(err instanceof Error && err.name === 'NotAllowedError' ? 'Microphone access was blocked.' : 'Could not open the microphone.');
+          setTesting(false);
+        }
       }
     })();
     return () => {
       cancelled = true;
+      testProcRef.current = null;
+      testOutRef.current = null;
       stopMeter?.();
-      void proc?.destroy();
-      stream?.getTracks().forEach((t) => t.stop());
+      const closingProc = proc;
+      const closingStream = stream;
+      void (async () => {
+        await closingProc?.fadeOut(20).catch(() => undefined);
+        await closingProc?.destroy().catch(() => undefined);
+        closingStream?.getTracks().forEach((t) => t.stop());
+      })();
       if (audioEl) audioEl.srcObject = null;
-      setLevel(0);
+      setMeter({ level: 0, dbfs: -100, thresholdDb: -50, gateOpen: true, gating: false });
     };
-  }, [testing, loopback, liveMicTrack, s.noiseMode, s.echoCancellation, s.gateEnabled, s.gateThresholdDb, s.audioInputId]);
+    // Loopback toggles cleanly via the separate effect below without reopening the mic.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [testing, inCall, testCaptureSig]);
+
+  // Toggle "Hear yourself" loopback without reopening the microphone or restarting WASM.
+  useEffect(() => {
+    const audioEl = audioRef.current;
+    const out = testOutRef.current;
+    if (!audioEl || !testing || inCall || !out) return;
+    audioEl.srcObject = loopback ? new MediaStream([out]) : null;
+    if (loopback) void audioEl.play().catch(() => undefined);
+  }, [loopback, testing, inCall]);
+
+  // Live in-place reconfiguration during mic test (High ↔ Max, voice isolation, gate slider).
+  useEffect(() => {
+    const proc = testProcRef.current;
+    if (!testing || inCall || !proc) return;
+    const ml = suppressorOf(s.noiseMode);
+    const wantsMl = ml !== null && processingSupported();
+    void proc
+      .reconfigure({
+        suppressor: wantsMl ? ml : null,
+        voiceIsolation: wantsMl && s.voiceIsolation,
+        gate: s.gateEnabled ? { thresholdDb: s.gateThresholdDb } : null,
+        autoGain: wantsMl,
+      })
+      .catch(() => {
+        setTestError("This device couldn't run the selected noise filter — calls would fall back to Standard.");
+      });
+  }, [testing, inCall, s.noiseMode, s.voiceIsolation, s.gateEnabled, s.gateThresholdDb]);
 
   // Push-to-talk key capture.
   useEffect(() => {
@@ -199,7 +334,10 @@ export function CallSettingsPanel({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [capturingKey]);
 
-  const showMeter = !!liveMicTrack || testing;
+  const showMeter = (!!inCall && (!!liveMicTrack || !!hasLiveProcessor)) || testing;
+  const mlMode = s.noiseMode === 'high' || s.noiseMode === 'max';
+  const showThreshold = s.gateEnabled || (mlMode && s.voiceIsolation && meter.gating);
+  const displayedThresholdDb = s.gateEnabled ? s.gateThresholdDb : meter.thresholdDb;
 
   return (
     <div className="flex flex-col gap-5 text-text-primary">
@@ -239,11 +377,23 @@ export function CallSettingsPanel({
       </section>
 
       <section className="flex flex-col gap-2">
+        {mlMode && (
+          <Toggle
+            checked={s.voiceIsolation}
+            onChange={(v) => updateCallSettings({ voiceIsolation: v })}
+            label="Voice isolation"
+            detail="Automatically focus on your close voice and cut out distant talking (like a roommate)."
+          />
+        )}
         <Toggle
           checked={s.gateEnabled}
           onChange={(v) => updateCallSettings({ gateEnabled: v })}
-          label="Voice gate"
-          detail="Stay silent until you speak above the line."
+          label="Manual voice gate"
+          detail={
+            mlMode && s.voiceIsolation
+              ? 'Override automatic isolation with a fixed volume line.'
+              : 'Stay silent until you speak above the line.'
+          }
         />
         {s.gateEnabled && (
           <label className="flex flex-col gap-1 text-xs text-text-secondary">
@@ -259,8 +409,15 @@ export function CallSettingsPanel({
             />
           </label>
         )}
-        {showMeter && <LevelMeter level={level} thresholdDb={s.gateThresholdDb} showThreshold={s.gateEnabled} />}
-        {!liveMicTrack && (
+        {showMeter && (
+          <LevelMeter
+            level={meter.level}
+            thresholdDb={displayedThresholdDb}
+            showThreshold={showThreshold}
+            gateOpen={meter.gateOpen}
+          />
+        )}
+        {!inCall && (
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"

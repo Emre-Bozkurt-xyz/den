@@ -3,14 +3,14 @@
  *
  * Deliberately not `users.settings`: device ids only mean something on the
  * device that reported them, and the right noise mode depends on that
- * device's CPU (a desktop runs GTCRN comfortably; an old phone may not). This
- * does not bend invariant 3 — nothing here is data anyone else needs, and an
- * evicted store just means defaults come back.
+ * device's CPU (a desktop runs DeepFilterNet3 comfortably; an older phone may
+ * prefer RNNoise). This does not bend invariant 3 — nothing here is data anyone
+ * else needs, and an evicted store just means defaults come back.
  */
 import { useSyncExternalStore } from 'react';
 
 /** off = "Original sound" (no processing — music); standard = the browser's
- *  own suppression; high = RNNoise; max = GTCRN. */
+ *  own suppression; high = RNNoise (48 kHz); max = DeepFilterNet 3 (48 kHz). */
 export type NoiseMode = 'off' | 'standard' | 'high' | 'max';
 
 export interface CallSettings {
@@ -18,7 +18,10 @@ export interface CallSettings {
   /** Only consulted in Original sound: echo cancellation stays on in every
    *  other mode (it must run before any ML stage). Off is for headphones. */
   echoCancellation: boolean;
-  /** Voice gate: silence the mic below a threshold (after suppression). */
+  /** Automatic near-field voice isolation (in High / Max modes): tracks your
+   *  close voice and suppresses distant voices like a roommate talking. */
+  voiceIsolation: boolean;
+  /** Manual voice gate: silence the mic below a fixed threshold (overrides auto isolation). */
   gateEnabled: boolean;
   /** dBFS, -80 (open for anything) … -20 (only loud speech). */
   gateThresholdDb: number;
@@ -37,9 +40,9 @@ const STORAGE_KEY = 'den.callSettings.v1';
 
 export const NOISE_MODES: { id: NoiseMode; label: string; detail: string }[] = [
   { id: 'off', label: 'Original sound', detail: 'No processing. For music or a quiet room with headphones.' },
-  { id: 'standard', label: 'Standard', detail: "Your browser's built-in suppression. Light; lets clicks through." },
-  { id: 'high', label: 'High', detail: 'RNNoise. Removes fans, hum and most typing. Light enough for phones.' },
-  { id: 'max', label: 'Max', detail: 'GTCRN neural model. Best at keyboard and mouse clicks.' },
+  { id: 'standard', label: 'Standard', detail: "Your browser's built-in suppression. Lightest on battery." },
+  { id: 'high', label: 'High', detail: 'RNNoise (48 kHz). Removes fans, hum and typing. Light for phones.' },
+  { id: 'max', label: 'Max', detail: 'DeepFilterNet 3 (48 kHz). Zoom-grade noise & chatter removal.' },
 ];
 
 function coarsePointer(): boolean {
@@ -48,10 +51,11 @@ function coarsePointer(): boolean {
 
 export function defaultCallSettings(): CallSettings {
   return {
-    // Phones get RNNoise by default: GTCRN is small but does more work per
-    // frame, and a phone that falls behind crackles. Desktops get the best.
+    // Phones get RNNoise by default: DeepFilterNet3 is ~12 MB compressed and
+    // heavier on mobile CPUs; desktops get fullband DeepFilterNet3.
     noiseMode: coarsePointer() ? 'high' : 'max',
     echoCancellation: true,
+    voiceIsolation: true,
     gateEnabled: false,
     gateThresholdDb: -50,
     pushToTalk: false,
@@ -81,6 +85,7 @@ export function parseCallSettings(raw: string | null): CallSettings {
   return {
     noiseMode: MODES.has(v.noiseMode as NoiseMode) ? (v.noiseMode as NoiseMode) : base.noiseMode,
     echoCancellation: typeof v.echoCancellation === 'boolean' ? v.echoCancellation : base.echoCancellation,
+    voiceIsolation: typeof v.voiceIsolation === 'boolean' ? v.voiceIsolation : base.voiceIsolation,
     gateEnabled: typeof v.gateEnabled === 'boolean' ? v.gateEnabled : base.gateEnabled,
     gateThresholdDb:
       typeof v.gateThresholdDb === 'number' && Number.isFinite(v.gateThresholdDb)

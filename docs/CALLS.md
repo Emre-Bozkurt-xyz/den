@@ -96,35 +96,42 @@ Kick: disabling an account or revoking a session removes that user from any live
 
 - Video: 720p capture, simulcast (3 layers), VP8, `adaptiveStream` + `dynacast` (receivers get
   the layer their tile needs; off-screen tiles pause).
-- Audio: Opus, **RED** on (redundant packets — the biggest single win on lossy mobile links),
-  DTX on (off in Original sound).
+- Audio: Opus at **64 kbps** mono (`96 kbps` in Original sound), **RED** on (redundant packets —
+  the biggest single win on lossy mobile links), DTX off (avoids comfort-noise hiss and
+  syllable-start wake-up chop; Opus VBR idles low naturally during silence).
 - Screen share: desktop only (`getDisplayMedia` absent on mobile browsers), 1080p/15fps,
   `contentHint: detail`, tab/system audio where the browser offers it.
 
-## 5. Noise suppression
+## 5. Noise suppression & voice isolation
 
-Pipeline: `getUserMedia` (echo cancellation **on** — it must run before any ML stage, and the
-browser does it inside capture) → `AudioWorklet` ML stage → optional noise gate → LiveKit
-`TrackProcessor` → published. One package, `@sapphi-red/web-noise-suppressor` (MIT), every
-WASM file bundled by Vite and served by Den (invariant 10 — no CDN):
+Pipeline: `getUserMedia` (48 kHz mono, echo cancellation **on** — it must run before any ML stage;
+browser NS & AGC **off** in ML modes so Chrome AGC doesn't boost room noise or distant voices into
+the suppressor) → 80 Hz Butterworth high-pass → `AudioWorklet` ML stage → custom `VoiceDSP`
+worklet (15 ms lookahead, adaptive near-field voice isolation / manual smooth gate, speech-only
+post-gate leveler, gentle 3.2 kHz clarity EQ, soft-knee peak limiter) → smooth fade `GainNode` →
+LiveKit `TrackProcessor` → published. Every WASM binary and worklet is bundled by Vite and served
+by Den itself (invariant 10 — no CDN):
 
 | Mode | Engine | Notes |
 |---|---|---|
-| Original sound | nothing; AGC/NS off, DTX off, music bitrate | for music; echo cancel toggle (headphones) |
-| Standard | browser NS | weak on clicks; the fallback |
-| High | RNNoise (~155 KB, SIMD when available) | default on phones |
-| Max | GTCRN (~200 KB, 2024 model, 48 kHz path) | default on desktop; best click/typing removal |
+| Original sound | nothing; AGC/NS off, 96 kbps Opus | for music; echo cancel toggle (headphones) |
+| Standard | browser NS + AGC | lightest on battery; final fallback |
+| High | RNNoise (48 kHz, ~155 KB via `@sapphi-red/web-noise-suppressor`) | default on phones; automatic step-down target |
+| Max | DeepFilterNet 3 (48 kHz fullband, WASM SIMD via `@lofcz/deepfilternet-web`, unity-compensated `+12 dB` pre-gain) | default on desktop; Zoom-grade noise & chatter removal (~12.7 MB compressed, lazy-loaded once, immutable cached) |
 
-Plus: **voice gate** (threshold slider, dB, with hold), **push-to-talk** (desktop, configurable
-key, window-focused only — browsers have no global hotkeys), mic test with live level meter and
-loopback, input/output device pickers (output where `setSinkId` exists — not iOS). A processing
-watchdog falls back Max → High → Standard if the worklet can't be built (no AudioWorklet, WASM
-failure) — never a silent mic. Settings are per-device (`localStorage`): device ids are
-per-device by nature, and the noise choice depends on the device's CPU.
-
-DeepFilterNet3 was evaluated and **deferred**: the only packaged web build fetches an 8 MB
-model + wasm from a third-party CDN (which also 403s direct fetches), and the model is too heavy
-for phones. GTCRN covers the same need at 1/40th the size. Revisit with a self-built libDF wasm.
+Plus: **voice isolation** (on by default in High/Max — tracks close-mic speaking loudness and
+smoothly gates quieter distant voices like a roommate talking, with 15 ms lookahead so starting
+consonants aren't clipped), **manual voice gate** (overrides auto isolation with a fixed dB
+threshold slider), **push-to-talk** (desktop, configurable key, window-focused only — browsers
+have no global hotkeys), mic test with live level meter and loopback, input/output device pickers
+(output where `setSinkId` exists — not iOS). Mode switches between High ↔ Max and all DSP/gate
+adjustments reconfigure **clicklessly in-place** (25 ms fade-out → swap → 35 ms fade-in inside the
+same AudioContext, zero track unpublish / AEC reset); switches that change capture constraints
+fade out & mute before unpublish and publish the new track muted until WASM init finishes. A
+step-down ladder falls back Max → High (on missing WASM SIMD, init failure, or sustained CPU
+overload >8.5 ms/frame) → Standard (on worklet failure or silent output) — never a silent mic.
+Settings are per-device (`localStorage`): device ids are per-device by nature, and the noise
+choice depends on the device's CPU.
 
 ## 6. Client
 
